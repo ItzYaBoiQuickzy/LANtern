@@ -1,0 +1,137 @@
+import json
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import app
+
+DEVICE = {"name": "Router", "host": "192.168.1.1", "port": 80}
+
+
+class LoadConfigTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "config.json"
+
+    def load(self, data):
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+        return app.load_config(self.path)
+
+    def assert_error(self, data, *expected):
+        with self.assertRaises(app.ConfigError) as caught:
+            self.load(data)
+        for text in expected:
+            self.assertIn(text, str(caught.exception))
+
+    def test_example_config_is_valid(self):
+        config = app.load_config(ROOT / "config.example.json")
+        self.assertEqual(config["server"]["host"], "127.0.0.1")
+        self.assertTrue(config["devices"])
+
+    def test_defaults_to_localhost(self):
+        config = self.load({"devices": [DEVICE]})
+        self.assertEqual(config["server"], {"host": "127.0.0.1", "port": 8080})
+        self.assertEqual(config["timeout_seconds"], 2)
+        self.assertEqual(config["devices"], [DEVICE])
+
+    def test_empty_device_list_is_allowed(self):
+        self.assertEqual(self.load({"devices": []})["devices"], [])
+
+    def test_accepts_utf8_with_bom(self):
+        self.path.write_text(json.dumps({"devices": []}), encoding="utf-8-sig")
+        self.assertEqual(app.load_config(self.path)["devices"], [])
+
+    def test_missing_file_explains_how_to_create_it(self):
+        with self.assertRaisesRegex(app.ConfigError, "config.example.json"):
+            app.load_config(self.path)
+
+    def test_broken_json_gives_line_number(self):
+        self.path.write_text('{\n  "devices": [\n  oops\n]}', encoding="utf-8")
+        with self.assertRaisesRegex(app.ConfigError, "line 3"):
+            app.load_config(self.path)
+
+    def test_wrong_shapes(self):
+        self.assert_error([], "config.json", "object")
+        self.assert_error({}, '"devices"', "list")
+        self.assert_error({"devices": ["Router"]}, "Device 1", "object")
+        self.assert_error({"server": [], "devices": []}, '"server"', "object")
+
+    def test_missing_or_empty_device_fields(self):
+        for key in DEVICE:
+            with self.subTest(missing=key):
+                broken = {k: v for k, v in DEVICE.items() if k != key}
+                self.assert_error({"devices": [DEVICE, broken]}, "Device 2", f'"{key}"')
+        self.assert_error({"devices": [{**DEVICE, "name": " "}]}, '"name"')
+
+    def test_bad_ports(self):
+        for port in (0, 65536, -1, "80", 80.5, True, None):
+            with self.subTest(port=port):
+                self.assert_error({"devices": [{**DEVICE, "port": port}]}, "Router", "65535")
+                self.assert_error({"server": {"port": port}, "devices": []}, '"server"', "65535")
+
+    def test_bad_timeouts(self):
+        for timeout in (0, -1, 31, "2", True, None, float("nan")):
+            with self.subTest(timeout=timeout):
+                self.assert_error(
+                    {"timeout_seconds": timeout, "devices": []}, '"timeout_seconds"'
+                )
+
+
+class CheckTests(unittest.TestCase):
+    def open_socket(self, listen):
+        sock = socket.socket()
+        self.addCleanup(sock.close)
+        sock.bind(("127.0.0.1", 0))
+        if listen:
+            sock.listen()
+        return {"name": "Test", "host": "127.0.0.1", "port": sock.getsockname()[1]}
+
+    def test_online_device(self):
+        result = app.check_device(self.open_socket(listen=True), timeout=2)
+        self.assertEqual(result["status"], "online")
+        self.assertGreaterEqual(result["response_ms"], 0)
+
+    def test_offline_device(self):
+        # The port is reserved but nothing is listening on it.
+        result = app.check_device(self.open_socket(listen=False), timeout=0.3)
+        self.assertEqual(result["status"], "offline")
+        self.assertIsNone(result["response_ms"])
+
+    def test_malformed_hostname_is_offline(self):
+        result = app.check_device({**DEVICE, "host": "a" * 64 + ".test"}, timeout=0.3)
+        self.assertEqual(result["status"], "offline")
+
+    def test_check_all_with_no_devices(self):
+        self.assertEqual(app.check_all([], timeout=1), [])
+
+    def test_check_all_runs_in_parallel(self):
+        # The barrier only opens once all three checks are running together.
+        barrier = threading.Barrier(3)
+
+        def fake_check(device, timeout):
+            barrier.wait(timeout=5)
+            return device
+
+        with mock.patch.object(app, "check_device", fake_check):
+            self.assertEqual(app.check_all([1, 2, 3], timeout=1), [1, 2, 3])
+
+    def test_check_all_keeps_config_order(self):
+        def fake_check(delay, timeout):
+            time.sleep(delay)
+            return delay
+
+        with mock.patch.object(app, "check_device", fake_check):
+            self.assertEqual(app.check_all([0.1, 0.05, 0], timeout=1), [0.1, 0.05, 0])
+
+
+if __name__ == "__main__":
+    unittest.main()
