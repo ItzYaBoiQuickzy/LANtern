@@ -22,7 +22,7 @@ body {
   font: 16px/1.5 system-ui, "Segoe UI", sans-serif;
 }
 
-h1, h2, p, ul, dl, dd { margin: 0; }
+h1, h2, h3, p, ul, dl, dd { margin: 0; }
 
 header {
   display: flex;
@@ -83,7 +83,11 @@ button:disabled { opacity: 0.6; cursor: wait; }
   border-radius: 8px;
 }
 
-#devices {
+.group + .group { margin-top: 32px; }
+
+.group > h2 { margin-bottom: 12px; font-size: 1rem; overflow-wrap: anywhere; }
+
+.group ul {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr));
   gap: 16px;
@@ -100,7 +104,7 @@ button:disabled { opacity: 0.6; cursor: wait; }
   background: var(--card);
 }
 
-.device h2 { font-size: 1.05rem; overflow-wrap: anywhere; }
+.device h3 { font-size: 1.05rem; overflow-wrap: anywhere; }
 
 .address {
   color: var(--muted);
@@ -112,6 +116,7 @@ button:disabled { opacity: 0.6; cursor: wait; }
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+  gap: 12px;
   margin-top: 20px;
 }
 
@@ -131,7 +136,7 @@ button:disabled { opacity: 0.6; cursor: wait; }
 .online::before { background: currentColor; }
 .offline { color: var(--offline); }
 
-.time { font-variant-numeric: tabular-nums; }
+.detail { text-align: right; font-variant-numeric: tabular-nums; }
 
 @media (max-width: 520px) {
   body { padding: 24px 16px; }

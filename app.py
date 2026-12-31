@@ -1,5 +1,6 @@
 """LANtern: your little window into the network."""
 
+import errno
 import json
 import socket
 import sys
@@ -23,6 +24,9 @@ DEFAULT_HOST = "127.0.0.1"  # Only this computer can connect.
 DEFAULT_PORT = 8080
 DEFAULT_TIMEOUT = 2
 MAX_TIMEOUT = 30
+DEFAULT_REFRESH = 30
+MIN_REFRESH = 5
+MAX_REFRESH = 3600
 MAX_PARALLEL_CHECKS = 32
 
 
@@ -62,6 +66,15 @@ def load_config(path=CONFIG_PATH):
             f'"timeout_seconds" must be a number above 0 and up to {MAX_TIMEOUT}.'
         )
 
+    refresh = raw.get("refresh_seconds", DEFAULT_REFRESH)
+    if not _is_number(refresh) or not (
+        refresh == 0 or MIN_REFRESH <= refresh <= MAX_REFRESH
+    ):
+        raise ConfigError(
+            f'"refresh_seconds" must be a number from {MIN_REFRESH} to '
+            f"{MAX_REFRESH}, or 0 to turn auto refresh off."
+        )
+
     devices = raw.get("devices")
     if not isinstance(devices, list):
         raise ConfigError('"devices" must be a list, like "devices": [ ... ].')
@@ -72,6 +85,7 @@ def load_config(path=CONFIG_PATH):
             "port": _read_port(server, '"server"', DEFAULT_PORT),
         },
         "timeout_seconds": timeout,
+        "refresh_seconds": refresh,
         "devices": [
             _read_device(device, number)
             for number, device in enumerate(devices, start=1)
@@ -84,8 +98,12 @@ def _read_device(device, number):
     _require_object(device, label)
     name = _read_text(device, "name", label)
     label = f'{label} ("{name}")'
+    group = None
+    if "group" in device:
+        group = _read_text(device, "group", label)
     return {
         "name": name,
+        "group": group,
         "host": _read_text(device, "host", label),
         "port": _read_port(device, label),
     }
@@ -127,9 +145,34 @@ def check_device(device, timeout):
     try:
         with socket.create_connection((device["host"], device["port"]), timeout):
             elapsed = time.perf_counter() - start
-    except (OSError, UnicodeError):  # UnicodeError: a malformed hostname.
-        return {**device, "status": "offline", "response_ms": None}
-    return {**device, "status": "online", "response_ms": round(elapsed * 1000, 1)}
+    except (OSError, UnicodeError) as error:
+        return {
+            **device,
+            "status": "offline",
+            "response_ms": None,
+            "error": describe_error(error),
+        }
+    return {
+        **device,
+        "status": "online",
+        "response_ms": round(elapsed * 1000, 1),
+        "error": None,
+    }
+
+
+def describe_error(error):
+    """Say in a few words why a connection failed."""
+    if isinstance(error, UnicodeError):
+        return "Invalid hostname"
+    if isinstance(error, socket.gaierror):
+        return "Hostname not found"
+    if isinstance(error, TimeoutError):
+        return "Timed out"
+    if isinstance(error, ConnectionRefusedError):
+        return "Connection refused"
+    if error.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH):
+        return "Network unreachable"
+    return "Connection failed"
 
 
 def check_all(devices, timeout):
@@ -146,6 +189,7 @@ def build_status(config):
     checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return {
         "checked_at": checked_at.replace("+00:00", "Z"),
+        "refresh_seconds": config["refresh_seconds"],
         "devices": check_all(config["devices"], config["timeout_seconds"]),
     }
 

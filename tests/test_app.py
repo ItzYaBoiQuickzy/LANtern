@@ -1,3 +1,4 @@
+import errno
 import json
 import socket
 import sys
@@ -43,7 +44,8 @@ class LoadConfigTests(unittest.TestCase):
         config = self.load({"devices": [DEVICE]})
         self.assertEqual(config["server"], {"host": "127.0.0.1", "port": 8080})
         self.assertEqual(config["timeout_seconds"], 2)
-        self.assertEqual(config["devices"], [DEVICE])
+        self.assertEqual(config["refresh_seconds"], 30)
+        self.assertEqual(config["devices"], [{**DEVICE, "group": None}])
 
     def test_empty_device_list_is_allowed(self):
         self.assertEqual(self.load({"devices": []})["devices"], [])
@@ -87,6 +89,26 @@ class LoadConfigTests(unittest.TestCase):
                     {"timeout_seconds": timeout, "devices": []}, '"timeout_seconds"'
                 )
 
+    def test_refresh_seconds(self):
+        for refresh in (0, 5, 3600):
+            with self.subTest(refresh=refresh):
+                config = self.load({"refresh_seconds": refresh, "devices": []})
+                self.assertEqual(config["refresh_seconds"], refresh)
+        for refresh in (-1, 1, 3601, "30", True, None, float("nan")):
+            with self.subTest(refresh=refresh):
+                self.assert_error(
+                    {"refresh_seconds": refresh, "devices": []}, '"refresh_seconds"'
+                )
+
+    def test_device_groups(self):
+        config = self.load({"devices": [{**DEVICE, "group": " Network "}]})
+        self.assertEqual(config["devices"][0]["group"], "Network")
+        for group in ("", 5, None):
+            with self.subTest(group=group):
+                self.assert_error(
+                    {"devices": [{**DEVICE, "group": group}]}, "Router", '"group"'
+                )
+
 
 class CheckTests(unittest.TestCase):
     def open_socket(self, listen):
@@ -101,16 +123,36 @@ class CheckTests(unittest.TestCase):
         result = app.check_device(self.open_socket(listen=True), timeout=2)
         self.assertEqual(result["status"], "online")
         self.assertGreaterEqual(result["response_ms"], 0)
+        self.assertIsNone(result["error"])
 
     def test_offline_device(self):
         # The port is reserved but nothing is listening on it.
         result = app.check_device(self.open_socket(listen=False), timeout=0.3)
         self.assertEqual(result["status"], "offline")
         self.assertIsNone(result["response_ms"])
+        # Windows retries refused connections, so it may time out first.
+        self.assertIn(result["error"], ("Connection refused", "Timed out"))
 
     def test_malformed_hostname_is_offline(self):
         result = app.check_device({**DEVICE, "host": "a" * 64 + ".test"}, timeout=0.3)
         self.assertEqual(result["status"], "offline")
+
+    def test_offline_reasons(self):
+        cases = [
+            (socket.gaierror(), "Hostname not found"),
+            (TimeoutError(), "Timed out"),
+            (ConnectionRefusedError(), "Connection refused"),
+            (OSError(errno.EHOSTUNREACH, ""), "Network unreachable"),
+            (OSError(errno.ENETUNREACH, ""), "Network unreachable"),
+            (UnicodeError(), "Invalid hostname"),
+            (OSError(), "Connection failed"),
+        ]
+        for error, expected in cases:
+            with self.subTest(expected=expected):
+                with mock.patch("socket.create_connection", side_effect=error):
+                    result = app.check_device(DEVICE, timeout=1)
+                self.assertEqual(result["status"], "offline")
+                self.assertEqual(result["error"], expected)
 
     def test_check_all_with_no_devices(self):
         self.assertEqual(app.check_all([], timeout=1), [])
@@ -147,6 +189,7 @@ class ServerTests(unittest.TestCase):
         self.config = {
             "server": {"host": "127.0.0.1", "port": 0},  # 0 picks a free port.
             "timeout_seconds": 2,
+            "refresh_seconds": 30,
             "devices": [self.device],
         }
         self.server = app.LanternServer(self.config)
@@ -165,6 +208,7 @@ class ServerTests(unittest.TestCase):
             self.assertIn("application/json", response.headers["Content-Type"])
             data = json.load(response)
         self.assertRegex(data["checked_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(data["refresh_seconds"], 30)
         [result] = data["devices"]
         self.assertEqual({k: result[k] for k in self.device}, self.device)
         self.assertEqual(result["status"], "online")

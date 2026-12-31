@@ -6,7 +6,12 @@ A lightweight, self-hosted dashboard that shows which services on your home
 network are reachable. It uses only Python's standard library, so there is
 nothing else to install.
 
-![LANtern dashboard showing six example devices](docs/screenshot.png)
+![LANtern dashboard showing six example devices in three groups](docs/screenshot.png)
+
+- See at a glance what is online, how fast it responds and why it is not
+- Refreshes on its own, and pauses when you are not looking
+- Sort devices into groups
+- Private by default: only your own computer can open it
 
 ## Quick start
 
@@ -41,8 +46,9 @@ Press Ctrl+C in the terminal to stop it. Restart it after changing the config.
 {
   "server": { "host": "127.0.0.1", "port": 8080 },
   "timeout_seconds": 2,
+  "refresh_seconds": 30,
   "devices": [
-    { "name": "Router", "host": "192.168.1.1", "port": 80 }
+    { "name": "Router", "group": "Network", "host": "192.168.1.1", "port": 80 }
   ]
 }
 ```
@@ -52,7 +58,8 @@ Press Ctrl+C in the terminal to stop it. Restart it after changing the config.
 | `server.host` | Address LANtern listens on | `127.0.0.1` (this computer only) |
 | `server.port` | Port for the dashboard | `8080` |
 | `timeout_seconds` | How long to wait for each connection, up to 30 | `2` |
-| `devices` | List of devices, each with a `name`, `host` and `port` | Required |
+| `refresh_seconds` | Time between automatic checks, from 5 to 3600. `0` turns them off | `30` |
+| `devices` | List of devices, each with a `name`, `host`, `port` and optional `group` | Required |
 
 `host` can be an IP address or a hostname. Common ports are 80 or 443 for web
 pages, 22 for SSH and 445 for Windows file sharing.
@@ -64,6 +71,17 @@ Git ignores `config.json`, so your device details stay out of your commits.
 LANtern tries to open a TCP connection to the port you chose. "Offline" means
 that port could not be reached. The device itself may still be on, with that
 service stopped or blocked by a firewall.
+
+Each offline device shows a reason:
+
+| Reason | Likely cause |
+|---|---|
+| Connection refused | The device answered, but nothing is running on that port |
+| Timed out | The device is off, the address is wrong or a firewall is blocking it |
+| Hostname not found | The name in `host` could not be looked up |
+| Network unreachable | Your computer has no route to that address |
+
+On Windows, a refused connection can also show as "Timed out".
 
 The response time is how long the connection took to open. For hostnames, it
 includes looking up the address.
@@ -85,23 +103,26 @@ firewall may also ask for permission.
 ```json
 {
   "checked_at": "2026-12-31T12:00:00Z",
+  "refresh_seconds": 30,
   "devices": [
     {
       "name": "Router",
+      "group": "Network",
       "host": "192.168.1.1",
       "port": 80,
       "status": "online",
-      "response_ms": 2.4
+      "response_ms": 2.4,
+      "error": null
     }
   ]
 }
 ```
 
-`response_ms` is `null` when a device is offline.
+When a device is offline, `response_ms` is `null` and `error` holds the reason.
+`group` is `null` for devices without one.
 
 ## Roadmap
 
-- **v0.2.0:** auto refresh, device groups, better error reporting
 - **v0.3.0:** uptime history, graphs, persistence
 - **v0.4.0:** authentication, Docker, deployment docs
 
