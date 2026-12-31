@@ -20,14 +20,16 @@ h1, h2, h3, p, ul { margin: 0; font-weight: 400; }
 
 html {
   min-height: 100%;
-  overflow-x: clip; /* The glow may reach past the edge of a narrow screen. */
   background: linear-gradient(var(--night), var(--dusk)) fixed;
 }
 
+/* Full width, so the glow is only cut off at the edge of the screen. Clipping it
+   on html instead would still let phones slide the page sideways. */
+html, body { overflow-x: clip; }
+
 body {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: 28px 40px 56px;
+  margin: 0;
+  padding: 28px max(40px, 50% - 560px) 56px;
   color: var(--text);
   font: 1rem/1.5 var(--sans);
 }

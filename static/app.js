@@ -141,6 +141,7 @@ function showDevices(data) {
   } else {
     // Same devices as before: update them in place, so only real changes move.
     devices.forEach((device, index) => updateDevice(items[index], device));
+    hangLanterns(); // Rows can move when a reason appears or disappears.
   }
 }
 
