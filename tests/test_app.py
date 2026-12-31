@@ -254,6 +254,29 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, 404)
                 caught.exception.close()
 
+    def test_other_websites_cannot_read_a_local_dashboard(self):
+        def status_for(host):
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{self.server.server_port}/api/status",
+                headers={"Host": host},
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    return response.status
+            except urllib.error.HTTPError as error:
+                error.close()
+                return error.code
+
+        for host in ("127.0.0.1:8080", "localhost:8080", "LOCALHOST"):
+            with self.subTest(host=host):
+                self.assertEqual(status_for(host), 200)
+        for host in ("evil.test", "evil.test:8080", "127.evil.test", "localhost.evil.test"):
+            with self.subTest(host=host):
+                self.assertEqual(status_for(host), 403)
+        # With LAN access on, people may use any name for this computer.
+        self.config["server"]["host"] = "0.0.0.0"
+        self.assertEqual(status_for("mypc.lan:8080"), 200)
+
     def test_port_in_use_is_an_error(self):
         self.config["server"]["port"] = self.server.server_port
         with self.assertRaises(OSError):

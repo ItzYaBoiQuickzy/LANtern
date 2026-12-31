@@ -278,7 +278,12 @@ class LanternServer(ThreadingHTTPServer):
 
 
 class RequestHandler(BaseHTTPRequestHandler):
+    timeout = 30  # Drop connections that never finish their request.
+
     def do_GET(self):
+        if not self._is_expected_host():
+            self._send_json(403, {"error": "Open LANtern at 127.0.0.1 or localhost"})
+            return
         path = self.path.split("?", 1)[0]
         if path == "/api/status":
             self._send_json(200, build_status(self.server.config, self.server.demo))
@@ -287,6 +292,18 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send(200, content_type, (STATIC_DIR / name).read_bytes())
         else:
             self._send_json(404, {"error": "Not found"})
+
+    def _is_expected_host(self):
+        """Stop other websites from reading a local-only dashboard.
+
+        A website can point its own domain at 127.0.0.1 and reach LANtern through
+        the visitor's browser, but the request still names that domain.
+        """
+        bound = self.server.config["server"]["host"]
+        if not is_local_only(bound):
+            return True
+        asked = self.headers.get("Host", "localhost").rsplit(":", 1)[0].lower()
+        return asked in ("127.0.0.1", "localhost", bound)
 
     def _send_json(self, code, data):
         body = json.dumps(data).encode("utf-8")
