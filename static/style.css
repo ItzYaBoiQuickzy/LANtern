@@ -34,16 +34,27 @@ body {
 
 .defs { position: absolute; }
 
+/* Read aloud by screen readers, not shown. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* Header */
 
 header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-bottom: 64px;
 }
 
-.mark { height: 34px; fill: var(--brass); }
+.mark { flex: none; height: 34px; fill: var(--brass); }
 .mark circle { fill: none; stroke: var(--brass); stroke-width: 5; }
 .mark .light { fill: var(--flame); }
 
@@ -63,7 +74,7 @@ button {
 
 button:hover { background: var(--brass); color: var(--night); }
 button:focus-visible { outline: 2px solid var(--flame); outline-offset: 3px; }
-button:disabled { border-color: var(--muted); background: none; color: var(--muted); cursor: wait; }
+button[aria-disabled="true"] { border-color: var(--muted); background: none; color: var(--muted); cursor: wait; }
 
 /* The answer, in words */
 
@@ -179,7 +190,10 @@ h1 {
 
 .checking .halo, .checking .flame { opacity: 0.25; transition-duration: 0.15s; }
 
-.stale { filter: grayscale(0.9); opacity: 0.55; }
+.stale .lantern { filter: grayscale(0.9); opacity: 0.55; }
+
+/* Keep text above the glow of neighbouring lanterns. */
+.group h2:not(.sr-only), .device h3, .result, .address { position: relative; z-index: 1; }
 
 .device h3 { font: 1.2rem/1.25 var(--serif); overflow-wrap: anywhere; }
 

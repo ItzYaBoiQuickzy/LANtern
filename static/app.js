@@ -4,6 +4,7 @@ const refreshButton = document.getElementById("refresh");
 const headline = document.getElementById("headline");
 const summary = document.getElementById("summary");
 const checked = document.getElementById("checked");
+const announce = document.getElementById("announce");
 const demoNote = document.getElementById("demo");
 const legend = document.getElementById("legend");
 const deviceList = document.getElementById("devices");
@@ -57,11 +58,10 @@ function buildGroups(devices) {
     const section = document.createElement("section");
     section.className = "group";
     section.style.setProperty("--count", groups.get(name).length);
-    if (names.length > 1 || name !== null) {
-      const heading = document.createElement("h2");
-      heading.textContent = name ?? "Ungrouped";
-      section.append(heading);
-    }
+    const heading = document.createElement("h2");
+    heading.textContent = name ?? (names.length > 1 ? "Ungrouped" : "Devices");
+    if (names.length === 1 && name === null) heading.className = "sr-only";
+    section.append(heading);
     const list = document.createElement("ul");
     for (const index of groups.get(name)) {
       const device = devices[index];
@@ -150,7 +150,8 @@ async function refresh({ quiet = false } = {}) {
   checking = true;
   clearTimeout(timer);
   if (!quiet) {
-    refreshButton.disabled = true;
+    // Unlike "disabled", this keeps keyboard focus on the button.
+    refreshButton.setAttribute("aria-disabled", "true");
     refreshButton.textContent = "Checking…";
     deviceList.classList.add("checking");
   }
@@ -160,14 +161,16 @@ async function refresh({ quiet = false } = {}) {
     if (!response.ok) throw new Error(`Server returned ${response.status}`);
     showDevices(await response.json());
     deviceList.classList.remove("stale");
+    if (!quiet) announce.textContent = checked.textContent;
   } catch (error) {
     console.error(error);
     setText(headline, "LANtern stopped responding");
     setText(summary, "Make sure app.py is still running, then press Check now."
       + (shownDevices ? " The lanterns below show the last successful check." : ""));
     deviceList.classList.add("stale");
+    if (!quiet) announce.textContent = `No answer at ${new Date().toLocaleTimeString()}`;
   } finally {
-    refreshButton.disabled = false;
+    refreshButton.removeAttribute("aria-disabled");
     refreshButton.textContent = "Check now";
     deviceList.classList.remove("checking");
     checking = false;
