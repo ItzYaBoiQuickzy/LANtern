@@ -5,6 +5,8 @@ import socket
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
@@ -131,6 +133,55 @@ def check_all(devices, timeout):
         return list(pool.map(lambda device: check_device(device, timeout), devices))
 
 
+def build_status(config):
+    """Check all devices and describe the result for /api/status."""
+    checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return {
+        "checked_at": checked_at.replace("+00:00", "Z"),
+        "devices": check_all(config["devices"], config["timeout_seconds"]),
+    }
+
+
+class LanternServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows, address reuse would let two copies share one port silently.
+    allow_reuse_address = sys.platform != "win32"
+
+    def __init__(self, config):
+        self.config = config
+        server = config["server"]
+        super().__init__((server["host"], server["port"]), RequestHandler)
+
+
+class RequestHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/api/status":
+            self._send_json(200, build_status(self.server.config))
+        else:
+            self._send_json(404, {"error": "Not found"})
+
+    def _send_json(self, code, data):
+        body = json.dumps(data).encode("utf-8")
+        self._send(code, "application/json; charset=utf-8", body)
+
+    def _send(self, code, content_type, body):
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        """Keep the terminal quiet instead of logging every request."""
+
+
+def is_local_only(host):
+    return host == "localhost" or host.startswith("127.")
+
+
 def main():
     try:
         config = load_config()
@@ -138,11 +189,29 @@ def main():
         print(f"Config problem: {error}", file=sys.stderr)
         return 1
 
-    for result in check_all(config["devices"], config["timeout_seconds"]):
-        line = f"{result['status']:<8} {result['name']} ({result['host']}:{result['port']})"
-        if result["response_ms"] is not None:
-            line += f" {result['response_ms']} ms"
-        print(line)
+    host, port = config["server"]["host"], config["server"]["port"]
+    try:
+        server = LanternServer(config)
+    except OSError as error:
+        print(
+            f"Could not start on {host}:{port}: {error}\n"
+            'Another program may be using that port. Try a different "port" or '
+            '"host" under "server" in config.json.',
+            file=sys.stderr,
+        )
+        return 1
+
+    shown_host = "127.0.0.1" if host == "0.0.0.0" else host
+    print(f"LANtern is running at http://{shown_host}:{port}")
+    if not is_local_only(host):
+        print("Warning: LAN access is on. There is no login, so anyone on your "
+              "network can view this dashboard.")
+    print("Press Ctrl+C to stop.", flush=True)
+    with server:
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("Stopped.")
     return 0
 
 
