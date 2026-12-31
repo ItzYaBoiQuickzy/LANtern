@@ -190,7 +190,7 @@ h1 {
 /* The one entrance: lanterns are lit in turn when the page opens. */
 .lighting .device * { transition-delay: calc(var(--order) * 110ms); }
 
-.checking .halo, .checking .flame { opacity: 0.25; transition-duration: 0.15s; }
+.checking .online .halo, .checking .online .flame { opacity: 0.25; transition-duration: 0.15s; }
 
 .stale .lantern { filter: grayscale(0.9); opacity: 0.55; }
 

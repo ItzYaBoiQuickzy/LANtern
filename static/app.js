@@ -167,7 +167,7 @@ async function refresh({ quiet = false } = {}) {
     console.error(error);
     setText(headline, "LANtern stopped responding");
     setText(summary, "Make sure app.py is still running, then press Check now."
-      + (shownDevices ? " The lanterns below show the last successful check." : ""));
+      + (items.length ? " The lanterns below show the last successful check." : ""));
     deviceList.classList.add("stale");
     if (!quiet) announce.textContent = `No answer at ${new Date().toLocaleTimeString()}`;
   } finally {
