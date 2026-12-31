@@ -4,32 +4,82 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#16213a">
   <title>LANtern</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 5a3 3 0 0 1 6 0M6 8h12M7 8v11h10V8M5 21h14' fill='none' stroke='%23f2b84b' stroke-width='2' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='14' r='2.5' fill='%23f2b84b'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 130'%3E%3Cg fill='%23d9b26f'%3E%3Cpath d='M28 40Q32 20 50 20T72 40Z'/%3E%3Cpath d='M26 105h48l4 20H22Z'/%3E%3C/g%3E%3Ccircle cx='50' cy='11' r='8' fill='none' stroke='%23d9b26f' stroke-width='5'/%3E%3Cpath d='M32 42C12 62 12 86 32 105H68C88 86 88 62 68 42Z' fill='%23ffc35a'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <!-- Shared by every lantern. -->
+  <svg width="0" height="0" class="defs" aria-hidden="true">
+    <defs>
+      <linearGradient id="brass">
+        <stop offset="0" stop-color="#6b4f2b"/>
+        <stop offset=".35" stop-color="#e3bd7b"/>
+        <stop offset=".6" stop-color="#b58a4c"/>
+        <stop offset="1" stop-color="#5c4324"/>
+      </linearGradient>
+      <linearGradient id="cold-brass">
+        <stop offset="0" stop-color="#36415c"/>
+        <stop offset=".35" stop-color="#6d7a99"/>
+        <stop offset="1" stop-color="#313b55"/>
+      </linearGradient>
+      <radialGradient id="light" cx=".5" cy=".62" r=".62">
+        <stop offset="0" stop-color="#fff4cf"/>
+        <stop offset=".35" stop-color="#ffd274"/>
+        <stop offset=".75" stop-color="#f29a33"/>
+        <stop offset="1" stop-color="#b85f1f"/>
+      </radialGradient>
+    </defs>
+  </svg>
+
   <header>
-    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M9 5a3 3 0 0 1 6 0M6 8h12M7 8v11h10V8M5 21h14"/>
-      <circle cx="12" cy="14" r="2.5"/>
+    <svg class="mark" viewBox="0 0 100 130" aria-hidden="true">
+      <circle cx="50" cy="11" r="8"/>
+      <path class="light" d="M32 42C12 62 12 86 32 105H68C88 86 88 62 68 42Z"/>
+      <path d="M28 40Q32 20 50 20T72 40Z"/>
+      <path d="M26 105h48l4 20H22Z"/>
     </svg>
-    <div class="title">
-      <h1>LANtern</h1>
-      <p>Your little window into the network.</p>
-    </div>
-    <button id="refresh" type="button">Refresh</button>
+    <p class="name">LANtern</p>
+    <button id="refresh" type="button">Check now</button>
   </header>
 
   <main>
-    <div class="summary">
-      <p id="summary" role="status">Checking devices…</p>
-      <p id="checked"></p>
+    <div role="status">
+      <h1 id="headline">Checking your devices…</h1>
+      <p id="summary"></p>
     </div>
-    <p id="demo" hidden>Demo mode: these devices are made up. To see your own, set up config.json and start LANtern without --demo.</p>
-    <p id="error" role="alert" hidden></p>
+    <p id="checked"></p>
+    <p id="demo" class="note" hidden>This is a demo with made-up devices. To see your own, set up config.json and start LANtern without --demo.</p>
     <div id="devices"></div>
+    <p id="legend" hidden>Brighter lanterns answer faster.</p>
   </main>
+
+  <template id="device">
+    <li class="device">
+      <div class="lantern">
+        <div class="halo"></div>
+        <svg viewBox="0 0 100 132" aria-hidden="true">
+          <circle class="wire" cx="50" cy="8" r="7"/>
+          <path class="glass" d="M34 46C17 62 17 88 34 104H66C83 88 83 62 66 46Z"/>
+          <path class="light" d="M34 46C17 62 17 88 34 104H66C83 88 83 62 66 46Z"/>
+          <path class="flame" d="M50 60C57 71 60 78 60 85A10 10 0 0 1 40 85C40 78 43 71 50 60Z"/>
+          <circle class="ember" cx="50" cy="94" r="3"/>
+          <path class="shine" d="M34 56C27 67 27 82 33 93"/>
+          <path class="wire" d="M30 46C8 62 8 90 28 106M70 46C92 62 92 90 72 106M14 76Q50 86 86 76"/>
+          <path class="metal" d="M45 96H55L58 104H42Z"/>
+          <path class="metal" d="M41 15H59V25H41Z"/>
+          <path class="metal" d="M30 41Q33 24 50 24T70 41Z"/>
+          <rect class="metal" x="26" y="40" width="48" height="6" rx="3"/>
+          <path class="metal" d="M29 104H71L77 119Q77 124 72 124H28Q23 124 23 119Z"/>
+          <rect class="metal" x="29" y="125" width="42" height="5" rx="2.5"/>
+        </svg>
+      </div>
+      <h3></h3>
+      <p class="result"><span class="status"></span> <span class="detail"></span></p>
+      <p class="address"></p>
+    </li>
+  </template>
 
   <noscript>LANtern needs JavaScript to show your devices.</noscript>
   <script src="/app.js"></script>

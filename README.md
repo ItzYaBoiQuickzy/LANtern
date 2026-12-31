@@ -6,11 +6,12 @@ A lightweight, self-hosted dashboard that shows which services on your home
 network are reachable. It uses only Python's standard library, so there is
 nothing else to install.
 
-![LANtern dashboard showing six example devices in three groups](docs/screenshot.png)
+![Six lanterns on three wires. Four are lit for online devices, and two have gone dark for offline ones.](docs/screenshot.png)
 
-- See at a glance what is online, how fast it responds and why it is not
+- Every device is a lantern: lit when it is online, dark when it is not
+- Brighter lanterns answer faster, and dark ones say what went wrong
 - Refreshes on its own, and pauses when you are not looking
-- Sort devices into groups
+- Sort devices into groups, each on its own wire
 - Private by default: only your own computer can open it
 
 ## Try the demo
