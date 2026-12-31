@@ -5,6 +5,8 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -131,6 +133,63 @@ class CheckTests(unittest.TestCase):
 
         with mock.patch.object(app, "check_device", fake_check):
             self.assertEqual(app.check_all([0.1, 0.05, 0], timeout=1), [0.1, 0.05, 0])
+
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        self.device = {
+            "name": "Test", "host": "127.0.0.1", "port": listener.getsockname()[1]
+        }
+        self.config = {
+            "server": {"host": "127.0.0.1", "port": 0},  # 0 picks a free port.
+            "timeout_seconds": 2,
+            "devices": [self.device],
+        }
+        self.server = app.LanternServer(self.config)
+        self.addCleanup(self.server.server_close)
+        thread = threading.Thread(target=self.server.serve_forever, args=(0.05,))
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+
+    def get(self, path):
+        url = f"http://127.0.0.1:{self.server.server_port}{path}"
+        return urllib.request.urlopen(url, timeout=5)
+
+    def test_api_status(self):
+        with self.get("/api/status") as response:
+            self.assertIn("application/json", response.headers["Content-Type"])
+            data = json.load(response)
+        self.assertRegex(data["checked_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        [result] = data["devices"]
+        self.assertEqual({k: result[k] for k in self.device}, self.device)
+        self.assertEqual(result["status"], "online")
+        self.assertIsInstance(result["response_ms"], float)
+
+    def test_project_files_are_not_served(self):
+        paths = ("/config.json", "/app.py", "/.git/config", "/../config.json",
+                 "/static/../config.json", "/%2e%2e/config.json")
+        for path in paths:
+            with self.subTest(path=path):
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    self.get(path)
+                self.assertEqual(caught.exception.code, 404)
+                caught.exception.close()
+
+    def test_port_in_use_is_an_error(self):
+        self.config["server"]["port"] = self.server.server_port
+        with self.assertRaises(OSError):
+            app.LanternServer(self.config)
+
+    def test_local_only_hosts(self):
+        self.assertTrue(app.is_local_only("127.0.0.1"))
+        self.assertTrue(app.is_local_only("localhost"))
+        self.assertFalse(app.is_local_only("0.0.0.0"))
+        self.assertFalse(app.is_local_only("192.168.1.5"))
 
 
 if __name__ == "__main__":
