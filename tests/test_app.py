@@ -170,6 +170,14 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(result["status"], "online")
         self.assertIsInstance(result["response_ms"], float)
 
+    def test_dashboard_files(self):
+        expected = {"/": "text/html", "/?x=1": "text/html",
+                    "/style.css": "text/css", "/app.js": "text/javascript"}
+        for path, content_type in expected.items():
+            with self.subTest(path=path), self.get(path) as response:
+                self.assertIn(content_type, response.headers["Content-Type"])
+                self.assertTrue(response.read())
+
     def test_project_files_are_not_served(self):
         paths = ("/config.json", "/app.py", "/.git/config", "/../config.json",
                  "/static/../config.json", "/%2e%2e/config.json")
