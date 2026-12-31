@@ -11,6 +11,14 @@ from pathlib import Path
 
 CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
 
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+# Only these files are ever served, so config.json can never leak.
+STATIC_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+}
+
 DEFAULT_HOST = "127.0.0.1"  # Only this computer can connect.
 DEFAULT_PORT = 8080
 DEFAULT_TIMEOUT = 2
@@ -158,6 +166,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/api/status":
             self._send_json(200, build_status(self.server.config))
+        elif path in STATIC_FILES:
+            name, content_type = STATIC_FILES[path]
+            self._send(200, content_type, (STATIC_DIR / name).read_bytes())
         else:
             self._send_json(404, {"error": "Not found"})
 
