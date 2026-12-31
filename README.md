@@ -16,13 +16,16 @@ nothing else to install.
 
 ## Try the demo
 
-You need [Python](https://www.python.org/downloads/) 3.10 or newer. Download the
-project:
+You need [Python](https://www.python.org/downloads/) 3.10 or newer and
+[Git](https://git-scm.com/downloads). Download the project:
 
 ```
 git clone https://github.com/ItzYaBoiQuickzy/LANtern.git
 cd LANtern
 ```
+
+No Git? Choose **Code > Download ZIP** on GitHub, unzip it and open a terminal
+in that folder.
 
 Then start the demo and open <http://127.0.0.1:8080>:
 
@@ -74,9 +77,11 @@ Press Ctrl+C in the terminal to stop it. Restart it after changing the config.
 | `refresh_seconds` | Time between automatic checks, from 5 to 3600. `0` turns them off | `30` |
 | `devices` | List of devices, each with a `name`, `host`, `port` and optional `group` | Required |
 
-To use another port for one run, add `--port`, as in `py app.py --port 8081`.
+To use another port for one run, add `--port`, as in `py app.py --port 8081`
+(`python3 app.py --port 8081` on Linux).
 
-`host` can be an IP address or a hostname. Common ports are 80 or 443 for web
+`host` is an IP address or a hostname on its own, without `http://` or a port.
+Common ports are 80 or 443 for web
 pages, 22 for SSH and 445 for Windows file sharing.
 
 Git ignores `config.json`, so your device details stay out of your commits.
@@ -106,6 +111,9 @@ includes looking up the address.
 By default, only the computer running LANtern can open the dashboard. To allow
 others on your network, set `server.host` to `0.0.0.0` and restart. Your
 firewall may also ask for permission.
+
+Then open `http://<this computer's IP address>:8080` on the other device. To
+find the address, run `ipconfig` on Windows or `hostname -I` on Linux.
 
 > **Warning:** LANtern has no login. With LAN access on, anyone on your network
 > can see your device names, addresses and status. Never expose it to the

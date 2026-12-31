@@ -60,6 +60,25 @@ class LoadConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(app.ConfigError, "config.example.json"):
             app.load_config(self.path)
 
+    def test_hidden_txt_ending_is_explained(self):
+        self.path.with_name("config.json.txt").write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(app.ConfigError, "Rename it to config.json"):
+            app.load_config(self.path)
+
+    def test_misspelled_settings_get_a_suggestion(self):
+        cases = [
+            ({"refresh_second": 5, "devices": []}, '"refresh_seconds"'),
+            ({"device": []}, '"devices"'),
+            ({"server": {"prot": 80}, "devices": []}, '"port"'),
+            ({"devices": [{**DEVICE, "grop": "Network"}]}, '"group"'),
+        ]
+        for data, expected in cases:
+            with self.subTest(expected=expected):
+                self.assert_error(data, "Did you mean", expected)
+
+    def test_unrelated_extra_keys_are_allowed(self):
+        self.load({"_comment": "Mine", "devices": [{**DEVICE, "note": "In the hall"}]})
+
     def test_broken_json_gives_line_number(self):
         self.path.write_text('{\n  "devices": [\n  oops\n]}', encoding="utf-8")
         with self.assertRaisesRegex(app.ConfigError, "line 3"):

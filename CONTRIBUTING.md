@@ -20,7 +20,7 @@ addresses first.
    python -m unittest discover -s tests -v
    ```
 
-   On Windows, use `py` instead of `python` if needed.
+   If `python` is not found, use `py` on Windows or `python3` on Linux.
 5. Open a pull request explaining what changed and why.
 
 ## Guidelines

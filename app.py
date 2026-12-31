@@ -1,6 +1,7 @@
 """LANtern: your little window into the network."""
 
 import argparse
+import difflib
 import errno
 import json
 import random
@@ -55,6 +56,11 @@ def load_config(path=CONFIG_PATH):
         # utf-8-sig also accepts the invisible marker some Windows editors add.
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
+        if path.with_name(path.name + ".txt").exists():
+            raise ConfigError(
+                f"Found {path.name}.txt. Rename it to {path.name}. "
+                "(Windows may be hiding the .txt ending.)"
+            ) from None
         windows = sys.platform == "win32"
         copy, python = ("copy", "py") if windows else ("cp", "python3")
         raise ConfigError(
@@ -65,7 +71,9 @@ def load_config(path=CONFIG_PATH):
     except json.JSONDecodeError as error:
         raise ConfigError(
             f"{path.name} is not valid JSON. Look near line {error.lineno}, "
-            f"column {error.colno}: {error.msg}."
+            f"column {error.colno}: {error.msg}.\n"
+            "Often this is a missing comma, or an extra comma after the last item, "
+            "on that line or the one before."
         ) from None
     except UnicodeDecodeError:
         raise ConfigError(f"{path.name} must be saved as UTF-8 text.") from None
@@ -73,8 +81,12 @@ def load_config(path=CONFIG_PATH):
         raise ConfigError(f"{path.name} could not be read: {error}") from None
 
     _require_object(raw, path.name)
+    _reject_misspellings(
+        raw, path.name, ("server", "timeout_seconds", "refresh_seconds", "devices")
+    )
     server = raw.get("server", {})
     _require_object(server, '"server"')
+    _reject_misspellings(server, '"server"', ("host", "port"))
 
     timeout = raw.get("timeout_seconds", DEFAULT_TIMEOUT)
     if not _is_number(timeout) or not 0 < timeout <= MAX_TIMEOUT:
@@ -112,6 +124,7 @@ def load_config(path=CONFIG_PATH):
 def _read_device(device, number):
     label = f"Device {number}"
     _require_object(device, label)
+    _reject_misspellings(device, label, ("name", "group", "host", "port"))
     name = _read_text(device, "name", label)
     label = f'{label} ("{name}")'
     group = None
@@ -128,6 +141,16 @@ def _read_device(device, number):
 def _require_object(value, label):
     if not isinstance(value, dict):
         raise ConfigError(f"{label} must be a JSON object, like {{ ... }}.")
+
+
+def _reject_misspellings(source, label, known):
+    """Catch typos like "grop", but allow unrelated keys such as "_comment"."""
+    for key in source:
+        if key in known:
+            continue
+        close = difflib.get_close_matches(key, known, n=1, cutoff=0.7)
+        if close:
+            raise ConfigError(f'{label} has "{key}". Did you mean "{close[0]}"?')
 
 
 def _read_text(source, key, label, default=None):
@@ -318,12 +341,9 @@ def main(argv=None):
     try:
         server = LanternServer(config, demo=args.demo)
     except OSError as error:
-        print(
-            f"Could not start on {host}:{port}: {error}\n"
-            "Another program may be using that port. Try another one by adding "
-            "--port 8081, or check the server settings in config.json.",
-            file=sys.stderr,
-        )
+        advice = "Another program may be using that port. Try adding --port 8081"
+        advice += "." if args.demo else ", or check the server settings in config.json."
+        print(f"Could not start on {host}:{port}: {error}\n{advice}", file=sys.stderr)
         return 1
 
     shown_host = "127.0.0.1" if host == "0.0.0.0" else host
