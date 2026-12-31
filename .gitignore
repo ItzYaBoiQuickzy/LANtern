@@ -1,0 +1,13 @@
+# Your real devices: keep private, never commit
+config.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
