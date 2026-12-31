@@ -4,6 +4,7 @@ const refreshButton = document.getElementById("refresh");
 const summary = document.getElementById("summary");
 const checked = document.getElementById("checked");
 const errorBox = document.getElementById("error");
+const demoNote = document.getElementById("demo");
 const deviceList = document.getElementById("devices");
 
 let refreshSeconds = 30; // Replaced by the server's setting after the first check.
@@ -59,6 +60,7 @@ function groupSections(devices) {
 
 function showDevices(data) {
   refreshSeconds = data.refresh_seconds;
+  demoNote.hidden = !data.demo;
   const devices = data.devices;
   const online = devices.filter((device) => device.status === "online").length;
   summary.textContent = devices.length

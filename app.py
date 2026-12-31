@@ -1,7 +1,9 @@
 """LANtern: your little window into the network."""
 
+import argparse
 import errno
 import json
+import random
 import socket
 import sys
 import time
@@ -29,6 +31,18 @@ MIN_REFRESH = 5
 MAX_REFRESH = 3600
 MAX_PARALLEL_CHECKS = 32
 
+# Made-up devices for --demo: name, group, host, port, then either the usual
+# response time in ms or the reason it is offline.
+DEMO_DEVICES = [
+    ("Router", "Network", "192.168.1.1", 80, 2.4),
+    ("Printer", "Network", "printer.local", 9100, "Hostname not found"),
+    ("File server", "Servers", "192.168.1.20", 445, 3.8),
+    ("Media server", "Servers", "192.168.1.30", 8096, 6.1),
+    ("Backup Pi", "Servers", "192.168.1.50", 22, "Timed out"),
+    ("Home Assistant", "Smart home", "192.168.1.40", 8123, 4.7),
+]
+DEMO_REFRESH = 5
+
 
 class ConfigError(Exception):
     """A problem in config.json, described in words the user can act on."""
@@ -41,10 +55,12 @@ def load_config(path=CONFIG_PATH):
         # utf-8-sig also accepts the invisible marker some Windows editors add.
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
-        copy = "copy" if sys.platform == "win32" else "cp"
+        windows = sys.platform == "win32"
+        copy, python = ("copy", "py") if windows else ("cp", "python3")
         raise ConfigError(
             f"{path.name} was not found. Create it from the example, then add "
-            f"your devices:\n  {copy} config.example.json {path.name}"
+            f"your devices:\n  {copy} config.example.json {path.name}\n"
+            f"Just want a look first? Try the demo:\n  {python} app.py --demo"
         ) from None
     except json.JSONDecodeError as error:
         raise ConfigError(
@@ -184,13 +200,45 @@ def check_all(devices, timeout):
         return list(pool.map(lambda device: check_device(device, timeout), devices))
 
 
-def build_status(config):
+def demo_config():
+    return {
+        "server": {"host": DEFAULT_HOST, "port": DEFAULT_PORT},
+        "timeout_seconds": DEFAULT_TIMEOUT,
+        "refresh_seconds": DEMO_REFRESH,
+        "devices": [],
+    }
+
+
+def demo_results():
+    """Invent results for the demo devices without touching the network."""
+    results = []
+    for name, group, host, port, outcome in DEMO_DEVICES:
+        online = not isinstance(outcome, str)
+        results.append({
+            "name": name,
+            "group": group,
+            "host": host,
+            "port": port,
+            "status": "online" if online else "offline",
+            # Vary the times a little, as a real network would.
+            "response_ms": round(outcome * random.uniform(0.7, 1.4), 1) if online else None,
+            "error": None if online else outcome,
+        })
+    return results
+
+
+def build_status(config, demo=False):
     """Check all devices and describe the result for /api/status."""
     checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return {
         "checked_at": checked_at.replace("+00:00", "Z"),
         "refresh_seconds": config["refresh_seconds"],
-        "devices": check_all(config["devices"], config["timeout_seconds"]),
+        "demo": demo,
+        "devices": (
+            demo_results()
+            if demo
+            else check_all(config["devices"], config["timeout_seconds"])
+        ),
     }
 
 
@@ -199,8 +247,9 @@ class LanternServer(ThreadingHTTPServer):
     # On Windows, address reuse would let two copies share one port silently.
     allow_reuse_address = sys.platform != "win32"
 
-    def __init__(self, config):
+    def __init__(self, config, demo=False):
         self.config = config
+        self.demo = demo
         server = config["server"]
         super().__init__((server["host"], server["port"]), RequestHandler)
 
@@ -209,7 +258,7 @@ class RequestHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/api/status":
-            self._send_json(200, build_status(self.server.config))
+            self._send_json(200, build_status(self.server.config, self.server.demo))
         elif path in STATIC_FILES:
             name, content_type = STATIC_FILES[path]
             self._send(200, content_type, (STATIC_DIR / name).read_bytes())
@@ -237,27 +286,51 @@ def is_local_only(host):
     return host == "localhost" or host.startswith("127.")
 
 
-def main():
+def port_number(text):
+    port = int(text)  # argparse reports the ValueError if this is not a number.
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("must be from 1 to 65535")
+    return port
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description="LANtern home-network dashboard")
+    parser.add_argument(
+        "--demo", action="store_true", help="show made-up devices; needs no config.json"
+    )
+    parser.add_argument(
+        "--port", type=port_number, help="use this port instead of the configured one"
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
     try:
-        config = load_config()
+        config = demo_config() if args.demo else load_config()
     except ConfigError as error:
         print(f"Config problem: {error}", file=sys.stderr)
         return 1
+    if args.port is not None:
+        config["server"]["port"] = args.port
 
     host, port = config["server"]["host"], config["server"]["port"]
     try:
-        server = LanternServer(config)
+        server = LanternServer(config, demo=args.demo)
     except OSError as error:
         print(
             f"Could not start on {host}:{port}: {error}\n"
-            'Another program may be using that port. Try a different "port" or '
-            '"host" under "server" in config.json.',
+            "Another program may be using that port. Try another one by adding "
+            "--port 8081, or check the server settings in config.json.",
             file=sys.stderr,
         )
         return 1
 
     shown_host = "127.0.0.1" if host == "0.0.0.0" else host
     print(f"LANtern is running at http://{shown_host}:{port}")
+    if args.demo:
+        print("Demo mode: these devices are made up, and nothing on your network "
+              "is checked.")
     if not is_local_only(host):
         print("Warning: LAN access is on. There is no login, so anyone on your "
               "network can view this dashboard.")

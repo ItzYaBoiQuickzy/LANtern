@@ -76,12 +76,14 @@ button:disabled { opacity: 0.6; cursor: wait; }
 
 #summary { font-size: 1.15rem; font-weight: 600; }
 
-#error {
+#demo, #error {
   margin-bottom: 16px;
   padding: 12px 16px;
-  border: 1px solid var(--offline);
+  border: 1px solid var(--lantern);
   border-radius: 8px;
 }
+
+#error { border-color: var(--offline); }
 
 .group + .group { margin-top: 32px; }
 

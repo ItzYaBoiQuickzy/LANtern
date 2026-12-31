@@ -13,16 +13,28 @@ nothing else to install.
 - Sort devices into groups
 - Private by default: only your own computer can open it
 
+## Try the demo
+
+You need [Python](https://www.python.org/downloads/) 3.10 or newer. Download the
+project:
+
+```
+git clone https://github.com/ItzYaBoiQuickzy/LANtern.git
+cd LANtern
+```
+
+Then start the demo and open <http://127.0.0.1:8080>:
+
+| Windows | Linux |
+|---|---|
+| `py app.py --demo` | `python3 app.py --demo` |
+
+It shows made-up devices and checks nothing on your network, so there is no
+setup.
+
 ## Quick start
 
-You need [Python](https://www.python.org/downloads/) 3.10 or newer.
-
-1. Download the project:
-
-   ```
-   git clone https://github.com/ItzYaBoiQuickzy/LANtern.git
-   cd LANtern
-   ```
+1. Download the project, as shown above.
 
 2. Create your config, then edit `config.json` to list your own devices:
 
@@ -60,6 +72,8 @@ Press Ctrl+C in the terminal to stop it. Restart it after changing the config.
 | `timeout_seconds` | How long to wait for each connection, up to 30 | `2` |
 | `refresh_seconds` | Time between automatic checks, from 5 to 3600. `0` turns them off | `30` |
 | `devices` | List of devices, each with a `name`, `host`, `port` and optional `group` | Required |
+
+To use another port for one run, add `--port`, as in `py app.py --port 8081`.
 
 `host` can be an IP address or a hostname. Common ports are 80 or 443 for web
 pages, 22 for SSH and 445 for Windows file sharing.
@@ -104,6 +118,7 @@ firewall may also ask for permission.
 {
   "checked_at": "2026-12-31T12:00:00Z",
   "refresh_seconds": 30,
+  "demo": false,
   "devices": [
     {
       "name": "Router",
@@ -119,7 +134,7 @@ firewall may also ask for permission.
 ```
 
 When a device is offline, `response_ms` is `null` and `error` holds the reason.
-`group` is `null` for devices without one.
+`group` is `null` for devices without one. `demo` is `true` in demo mode.
 
 ## Roadmap
 

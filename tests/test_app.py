@@ -1,4 +1,6 @@
+import contextlib
 import errno
+import io
 import json
 import socket
 import sys
@@ -209,6 +211,7 @@ class ServerTests(unittest.TestCase):
             data = json.load(response)
         self.assertRegex(data["checked_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(data["refresh_seconds"], 30)
+        self.assertIs(data["demo"], False)
         [result] = data["devices"]
         self.assertEqual({k: result[k] for k in self.device}, self.device)
         self.assertEqual(result["status"], "online")
@@ -242,6 +245,44 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(app.is_local_only("localhost"))
         self.assertFalse(app.is_local_only("0.0.0.0"))
         self.assertFalse(app.is_local_only("192.168.1.5"))
+
+
+class DemoTests(unittest.TestCase):
+    def test_demo_never_uses_the_network(self):
+        with mock.patch("socket.create_connection") as connect, \
+                mock.patch("socket.getaddrinfo") as lookup:
+            data = app.build_status(app.demo_config(), demo=True)
+        connect.assert_not_called()
+        lookup.assert_not_called()
+        self.assertIs(data["demo"], True)
+        self.assertEqual({d["status"] for d in data["devices"]}, {"online", "offline"})
+
+    def test_demo_results_look_like_real_ones(self):
+        device = {**DEVICE, "group": None}
+        with mock.patch("socket.create_connection", side_effect=TimeoutError):
+            real = app.check_device(device, timeout=1)
+        for result in app.demo_results():
+            with self.subTest(name=result["name"]):
+                self.assertEqual(set(result), set(real))
+                online = result["status"] == "online"
+                self.assertEqual(result["response_ms"] is not None, online)
+                self.assertEqual(result["error"] is None, online)
+
+    def test_demo_is_local_and_ignores_the_config_file(self):
+        with mock.patch.object(app, "load_config", side_effect=AssertionError), \
+                mock.patch.object(app, "LanternServer", side_effect=OSError) as server, \
+                contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(app.main(["--demo", "--port", "8081"]), 1)
+        [config], options = server.call_args
+        self.assertEqual(config["server"], {"host": "127.0.0.1", "port": 8081})
+        self.assertEqual(options, {"demo": True})
+        self.assertIn("--port", output.getvalue())
+
+    def test_bad_port_option(self):
+        for port in ("0", "65536", "web"):
+            with self.subTest(port=port), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    app.parse_args(["--port", port])
 
 
 if __name__ == "__main__":
