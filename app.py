@@ -4,9 +4,11 @@ import argparse
 import difflib
 import errno
 import json
+import queue
 import random
 import socket
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -174,6 +176,48 @@ def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def find_addresses(host, port, timeout):
+    """Look up a hostname, giving up after `timeout` seconds.
+
+    The system's lookup cannot be interrupted, so it runs in its own thread. If
+    it is too slow, that thread is left to finish by itself.
+    """
+    answer = queue.SimpleQueue()
+
+    def look_up():
+        try:
+            answer.put(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        except Exception as error:  # Raised again below, where it can be handled.
+            answer.put(error)
+
+    threading.Thread(target=look_up, daemon=True).start()
+    try:
+        found = answer.get(timeout=timeout)
+    except queue.Empty:
+        raise TimeoutError from None
+    if isinstance(found, Exception):
+        raise found
+    return found
+
+
+def try_connect(host, port, timeout):
+    """Open and close a TCP connection, taking `timeout` seconds at most."""
+    deadline = time.monotonic() + timeout
+    addresses = find_addresses(host, port, timeout)
+    last_error = OSError("No addresses found")
+    for tried, (family, kind, protocol, _, address) in enumerate(addresses):
+        # Share out the time left, so one dead address cannot use it all.
+        share = (deadline - time.monotonic()) / (len(addresses) - tried)
+        try:
+            with socket.socket(family, kind, protocol) as connection:
+                connection.settimeout(max(share, 0.01))  # 0 would mean "don't wait".
+                connection.connect(address)
+                return
+        except OSError as error:
+            last_error = error
+    raise last_error
+
+
 def check_device(device, timeout):
     """Try to open a TCP connection to one device and time it.
 
@@ -182,8 +226,8 @@ def check_device(device, timeout):
     """
     start = time.perf_counter()
     try:
-        with socket.create_connection((device["host"], device["port"]), timeout):
-            elapsed = time.perf_counter() - start
+        try_connect(device["host"], device["port"], timeout)
+        elapsed = time.perf_counter() - start
     except (OSError, UnicodeError) as error:
         return {
             **device,
