@@ -2,9 +2,9 @@
 
 > Your little window into the network.
 
-A lightweight, self-hosted dashboard that shows which services on your home
-network are reachable. It uses only Python's standard library, so there is
-nothing else to install.
+A lightweight, self-hosted dashboard that shows which devices and services on
+your home network are reachable. It uses only Python's standard library, so
+there is nothing else to install.
 
 ![Six lanterns on three wires. Four are lit for online devices, and two have gone dark for offline ones.](docs/screenshot.png)
 
@@ -64,7 +64,8 @@ Press Ctrl+C in the terminal to stop it. Restart it after changing the config.
   "timeout_seconds": 2,
   "refresh_seconds": 30,
   "devices": [
-    { "name": "Router", "group": "Network", "host": "192.168.1.1", "port": 80 }
+    { "name": "Router", "group": "Network", "host": "192.168.1.1", "port": 80 },
+    { "name": "Tablet", "host": "192.168.1.60" }
   ]
 }
 ```
@@ -75,22 +76,28 @@ Press Ctrl+C in the terminal to stop it. Restart it after changing the config.
 | `server.port` | Port for the dashboard | `8080` |
 | `timeout_seconds` | The longest a check of one device can take, up to 30 | `2` |
 | `refresh_seconds` | Time between automatic checks, from 5 to 3600. `0` turns them off | `30` |
-| `devices` | List of devices, each with a `name`, `host`, `port` and optional `group` | Required |
+| `devices` | List of devices, each with a `name`, a `host` and an optional `port` and `group` | Required |
 
 To use another port for one run, add `--port`, as in `py app.py --port 8081`
 (`python3 app.py --port 8081` on Linux).
 
 `host` is an IP address or a hostname on its own, without `http://` or a port.
-Common ports are 80 or 443 for web
-pages, 22 for SSH and 445 for Windows file sharing.
+
+With a `port`, LANtern checks that service. Common ports are 80 or 443 for web
+pages, 22 for SSH and 445 for Windows file sharing. Without a `port`, LANtern
+pings the device instead, using its IPv4 address.
 
 Git ignores `config.json`, so your device details stay out of your commits.
 
 ## What "offline" means
 
-LANtern tries to open a TCP connection to the port you chose. "Offline" means
-that port could not be reached. The device itself may still be on, with that
-service stopped or blocked by a firewall.
+For a device with a port, LANtern tries to open a TCP connection. "Offline"
+means that port could not be reached. The device itself may still be on, with
+that service stopped or blocked by a firewall.
+
+For a device without a port, "offline" means it did not answer a ping. Some
+devices ignore pings, and sleeping phones often do not answer. If a device is on
+but looks offline, give it a port to check.
 
 Each offline device shows a reason:
 
@@ -100,11 +107,14 @@ Each offline device shows a reason:
 | Timed out | The device is off, the address is wrong or a firewall is blocking it |
 | Hostname not found | The name in `host` could not be looked up |
 | Network unreachable | Your computer has no route to that address |
+| No reply to ping | The device is off, asleep or ignoring pings |
+| Ping failed | The `ping` command could not do its job, for example because it lacks permission or there is no network |
+| Ping is not installed | On Linux, install your system's ping package, often called `iputils-ping` |
 
 On Windows, a refused connection can also show as "Timed out".
 
-The response time is how long the connection took to open. For hostnames, it
-includes looking up the address.
+The response time is how long the connection took to open, including looking up
+the address of a hostname. For pings, it is the time that `ping` reports.
 
 ## Viewing it from other devices
 
@@ -143,12 +153,13 @@ find the address, run `ipconfig` on Windows or `hostname -I` on Linux.
 ```
 
 When a device is offline, `response_ms` is `null` and `error` holds the reason.
-`group` is `null` for devices without one. `demo` is `true` in demo mode.
+`group` and `port` are `null` for devices without one. `demo` is `true` in demo mode.
 
 ## Roadmap
 
-- **v0.3.0:** uptime history, graphs, persistence
-- **v0.4.0:** authentication, Docker, deployment docs
+- **v0.3.0:** finds the devices on your network by itself
+- **v0.4.0:** device types, alerts for unknown devices, uptime history and graphs
+- **v0.5.0:** live network map, login, Docker
 
 ## Contributing
 
