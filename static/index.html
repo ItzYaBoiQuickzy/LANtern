@@ -41,6 +41,7 @@
       <path d="M26 105h48l4 20H22Z"/>
     </svg>
     <p class="name">LANtern</p>
+    <button id="scan" type="button" hidden>Scan now</button>
     <button id="refresh" type="button">Check now</button>
   </header>
 
@@ -50,11 +51,34 @@
       <p id="summary"></p>
     </div>
     <p id="checked"></p>
+    <p id="scan-status" role="status" hidden></p>
     <p id="announce" class="sr-only" role="status"></p>
-    <p id="demo" class="note" hidden>This is a demo with made-up devices. To see your own, set up config.json and start LANtern without --demo.</p>
+    <p id="demo" class="note" hidden>This is a demo with made-up devices. To see your own, start LANtern without --demo.</p>
     <div id="devices"></div>
     <p id="legend" hidden>Brighter lanterns answer faster.</p>
+    <details id="hidden-devices" hidden>
+      <summary></summary>
+      <ul></ul>
+    </details>
   </main>
+
+  <dialog id="editor" aria-labelledby="editor-title">
+    <form>
+      <h2 id="editor-title"></h2>
+      <p id="editor-address"></p>
+      <label for="editor-name">Name</label>
+      <input id="editor-name" maxlength="100" autocomplete="off">
+      <label for="editor-group">Group</label>
+      <input id="editor-group" maxlength="100" autocomplete="off" list="groups" placeholder="None">
+      <datalist id="groups"></datalist>
+      <p id="editor-error" role="alert"></p>
+      <div class="actions">
+        <button type="submit">Save</button>
+        <button type="button" id="editor-cancel">Cancel</button>
+        <button type="button" id="editor-hide" class="quiet">Hide this device</button>
+      </div>
+    </form>
+  </dialog>
 
   <template id="device">
     <li class="device">
@@ -76,9 +100,10 @@
           <rect class="metal" x="29" y="125" width="42" height="5" rx="2.5"/>
         </svg>
       </div>
-      <h3></h3>
+      <h3><span class="device-name"></span> <span class="badge" hidden>New</span></h3>
       <p class="result"><span class="status"></span> <span class="detail"></span></p>
       <p class="address"></p>
+      <button type="button" class="edit quiet" hidden>Edit</button>
     </li>
   </template>
 

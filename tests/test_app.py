@@ -57,9 +57,22 @@ class LoadConfigTests(unittest.TestCase):
         self.path.write_text(json.dumps({"devices": []}), encoding="utf-8-sig")
         self.assertEqual(app.load_config(self.path)["devices"], [])
 
-    def test_missing_file_explains_how_to_create_it(self):
-        with self.assertRaisesRegex(app.ConfigError, "config.example.json"):
-            app.load_config(self.path)
+    def test_missing_file_uses_the_defaults(self):
+        config = app.load_config(self.path)
+        self.assertEqual(config["devices"], [])
+        self.assertEqual(config["server"]["host"], "127.0.0.1")
+        self.assertEqual(config["scan"], {"enabled": True, "network": None, "minutes": 10})
+
+    def test_scan_settings(self):
+        config = self.load({"scan": {"enabled": False, "network": "192.168.5.7/24", "minutes": 60}})
+        self.assertEqual(
+            config["scan"], {"enabled": False, "network": "192.168.5.0/24", "minutes": 60}
+        )
+        for scan in ([], {"enabled": "no"}, {"minutes": 0}, {"minutes": True}, {"network": None},
+                     {"network": "8.8.8.0/24"}, {"network": "10.0.0.0/8"}, {"network": "home"},
+                     {"enabeld": False}):
+            with self.subTest(scan=scan):
+                self.assert_error({"scan": scan}, '"scan"')
 
     def test_hidden_txt_ending_is_explained(self):
         self.path.with_name("config.json.txt").write_text("{}", encoding="utf-8")
@@ -88,7 +101,7 @@ class LoadConfigTests(unittest.TestCase):
 
     def test_wrong_shapes(self):
         self.assert_error([], "config.json", "object")
-        self.assert_error({}, '"devices"', "list")
+        self.assert_error({"devices": {}}, '"devices"', "list")
         self.assert_error({"devices": ["Router"]}, "Device 1", "object")
         self.assert_error({"server": [], "devices": []}, '"server"', "object")
 
@@ -351,6 +364,7 @@ class ServerTests(unittest.TestCase):
         }
         self.server = app.LanternServer(self.config)
         self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.store.close)
         thread = threading.Thread(target=self.server.serve_forever, args=(0.05,))
         thread.start()
         self.addCleanup(thread.join)
@@ -437,6 +451,111 @@ class ServerTests(unittest.TestCase):
         self.assertFalse(app.is_local_only("192.168.1.5"))
 
 
+class EditTests(unittest.TestCase):
+    def setUp(self):
+        config = {
+            "server": {"host": "127.0.0.1", "port": 0},
+            "timeout_seconds": 1,
+            "refresh_seconds": 30,
+            "devices": [],
+        }
+        self.server = app.LanternServer(config)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.store.close)
+        self.server.scanner.enabled = True  # Never started, so nothing is scanned.
+        self.server.store.record(
+            [{"ip": "192.168.1.9", "mac": None, "hostname": "phone.lan", "online": True}], 1000
+        )
+        thread = threading.Thread(target=self.server.serve_forever, args=(0.05,))
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+        self.origin = f"http://127.0.0.1:{self.server.server_port}"
+        self.change = {"id": 1, "name": "My phone", "group": " Phones ", "hidden": False}
+
+    def post(self, path, data, **headers):
+        """Send a request like LANtern's own page does. Returns (code, answer)."""
+        headers = {"Content-Type": "application/json", "Origin": self.origin,
+                   **{key.replace("_", "-"): value for key, value in headers.items()}}
+        body = data if isinstance(data, bytes) else json.dumps(data).encode()
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.server.server_port}{path}", body,
+            {key: value for key, value in headers.items() if value is not None},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code, json.load(error)
+
+    def device(self):
+        [device] = self.server.store.devices()
+        return device
+
+    def test_rename_group_and_hide(self):
+        self.assertEqual(self.post("/api/device", self.change)[0], 200)
+        self.assertEqual((self.device()["name"], self.device()["group"]), ("My phone", "Phones"))
+        self.assertEqual(self.post("/api/device", {**self.change, "hidden": True})[0], 200)
+        visible, hidden = app.found_devices({"devices": []}, self.server.store, 1000)
+        self.assertEqual(visible, [])
+        self.assertEqual(hidden[0]["name"], "My phone")
+        # An empty name goes back to the one the device gave itself.
+        self.post("/api/device", {**self.change, "name": " "})
+        [visible], _ = app.found_devices({"devices": []}, self.server.store, 1000)
+        self.assertEqual(visible["name"], "phone")
+
+    def test_other_websites_cannot_change_anything(self):
+        port = self.server.server_port
+        for origin in (None, "null", "http://evil.test", f"http://evil.test:{port}",
+                       "http://127.0.0.1:1", f"https://127.0.0.1:{port}",
+                       f"http://127.0.0.1.evil.test:{port}", "http://127.0.0.1:port"):
+            for host in ("127.0.0.1", "0.0.0.0"):  # The second turns LAN access on.
+                with self.subTest(origin=origin, host=host):
+                    self.server.config["server"]["host"] = host
+                    code, _ = self.post("/api/device", self.change, Origin=origin)
+                    self.assertEqual(code, 403)
+        self.assertEqual(self.post("/api/scan", {}, Origin="http://evil.test")[0], 403)
+        self.assertIsNone(self.device()["name"])
+        self.assertFalse(self.server.scanner.scanning)
+
+    def test_other_computers_cannot_change_anything(self):
+        self.server.config["server"]["host"] = "0.0.0.0"
+        with mock.patch.object(app.RequestHandler, "_is_this_pc", return_value=False):
+            self.assertEqual(self.post("/api/device", self.change)[0], 403)
+            self.assertEqual(self.post("/api/scan", {})[0], 403)
+            with urllib.request.urlopen(self.origin + "/api/status", timeout=5) as response:
+                self.assertIs(json.load(response)["can_edit"], False)
+        self.assertIsNone(self.device()["name"])
+
+    def test_only_json_is_accepted(self):
+        for content_type in ("text/plain", "application/x-www-form-urlencoded"):
+            with self.subTest(content_type=content_type):
+                code, _ = self.post("/api/device", self.change, Content_Type=content_type)
+                self.assertEqual(code, 415)
+        self.assertEqual(self.post("/api/device", b"{oops")[0], 400)
+        self.assertEqual(self.post("/api/device", b"[" * 9000)[0], 400)
+        self.assertEqual(self.post("/api/device", b" " * 10_001)[0], 413)
+
+    def test_bad_changes_are_refused(self):
+        for change, expected in (
+            ([], 400), ({"id": 1}, 400), ({**self.change, "mac": "x"}, 400),
+            ({**self.change, "id": "1"}, 400), ({**self.change, "id": True}, 400),
+            ({**self.change, "id": 99}, 404), ({**self.change, "hidden": 1}, 400),
+            ({**self.change, "name": 5}, 400), ({**self.change, "name": "x" * 101}, 400),
+        ):
+            with self.subTest(change=change):
+                self.assertEqual(self.post("/api/device", change)[0], expected)
+        self.assertEqual(self.post("/api/other", {})[0], 404)
+        self.assertIsNone(self.device()["name"])
+
+    def test_scan_now(self):
+        self.assertEqual(self.post("/api/scan", {})[0], 200)
+        self.assertTrue(self.server.scanner.scanning)
+        self.server.scanner.enabled = False
+        self.assertEqual(self.post("/api/scan", {})[0], 409)
+
+
 class DemoTests(unittest.TestCase):
     def test_demo_never_uses_the_network(self):
         with mock.patch("socket.create_connection") as connect, \
@@ -447,11 +566,27 @@ class DemoTests(unittest.TestCase):
         self.assertIs(data["demo"], True)
         self.assertEqual({d["status"] for d in data["devices"]}, {"online", "offline"})
 
+    def test_demo_discovery_never_uses_the_network(self):
+        with mock.patch.object(app, "DEMO_SCAN_SECONDS", 0), \
+                mock.patch("socket.socket", side_effect=AssertionError), \
+                mock.patch("socket.getaddrinfo", side_effect=AssertionError), \
+                mock.patch("subprocess.run", side_effect=AssertionError):
+            store = app.DeviceStore()
+            self.addCleanup(store.close)
+            config = app.demo_config()
+            scanner = app.Scanner(store, config["scan"], app.ping, app.demo_scan, quiet=True)
+            scanner.scan_once()
+            data = app.build_status(config, True, store, scanner)
+        self.assertIsNone(data["scan"]["error"])
+        found = [d for d in data["devices"] if d["id"] is not None]
+        self.assertEqual([d["name"] for d in found], ["living-room-tv", "tablet", "192.168.1.77"])
+        self.assertTrue(all(d["new"] for d in found))
+
     def test_demo_results_look_like_real_ones(self):
         device = {**DEVICE, "group": None}
         with mock.patch("socket.create_connection", side_effect=TimeoutError):
             real = app.check_device(device, timeout=1)
-        for result in app.demo_results():
+        for result in app.demo_results(app.demo_config()["devices"]):
             with self.subTest(name=result["name"]):
                 self.assertEqual(set(result), set(real))
                 online = result["status"] == "online"
