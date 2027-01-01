@@ -72,6 +72,7 @@ class LoadConfigTests(unittest.TestCase):
             ({"device": []}, '"devices"'),
             ({"server": {"prot": 80}, "devices": []}, '"port"'),
             ({"devices": [{**DEVICE, "grop": "Network"}]}, '"group"'),
+            ({"devices": [{"name": "Router", "host": "192.168.1.1", "PORT": 80}]}, '"port"'),
         ]
         for data, expected in cases:
             with self.subTest(expected=expected):

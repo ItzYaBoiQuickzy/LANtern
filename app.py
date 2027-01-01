@@ -157,7 +157,7 @@ def _reject_misspellings(source, label, known):
     for key in source:
         if key in known:
             continue
-        close = difflib.get_close_matches(key, known, n=1, cutoff=0.7)
+        close = difflib.get_close_matches(key.lower(), known, n=1, cutoff=0.7)
         if close:
             raise ConfigError(f'{label} has "{key}". Did you mean "{close[0]}"?')
 
