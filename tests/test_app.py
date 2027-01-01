@@ -3,6 +3,7 @@ import errno
 import io
 import json
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -91,11 +92,18 @@ class LoadConfigTests(unittest.TestCase):
         self.assert_error({"server": [], "devices": []}, '"server"', "object")
 
     def test_missing_or_empty_device_fields(self):
-        for key in DEVICE:
+        for key in ("name", "host"):
             with self.subTest(missing=key):
                 broken = {k: v for k, v in DEVICE.items() if k != key}
                 self.assert_error({"devices": [DEVICE, broken]}, "Device 2", f'"{key}"')
         self.assert_error({"devices": [{**DEVICE, "name": " "}]}, '"name"')
+
+    def test_port_is_optional(self):
+        config = self.load({"devices": [{"name": "Phone", "host": "192.168.1.9"}]})
+        self.assertIsNone(config["devices"][0]["port"])
+
+    def test_host_cannot_look_like_a_command_option(self):
+        self.assert_error({"devices": [{**DEVICE, "host": "-t"}]}, "Router", '"host"')
 
     def test_bad_ports(self):
         for port in (0, 65536, -1, "80", 80.5, True, None):
@@ -170,7 +178,7 @@ class CheckTests(unittest.TestCase):
         ]
         for error, expected in cases:
             with self.subTest(expected=expected):
-                with mock.patch.object(app, "try_connect", side_effect=error):
+                with mock.patch.object(app, "reach", side_effect=error):
                     result = app.check_device(DEVICE, timeout=1)
                 self.assertEqual(result["status"], "offline")
                 self.assertEqual(result["error"], expected)
@@ -236,6 +244,94 @@ class CheckTests(unittest.TestCase):
 
         with mock.patch.object(app, "check_device", fake_check):
             self.assertEqual(app.check_all([0.1, 0.05, 0], timeout=1), [0.1, 0.05, 0])
+
+
+class PingTests(unittest.TestCase):
+    def ping(self, platform, output=b"", code=0, error=None):
+        """Check a device without a port, with a made-up answer from ping."""
+        result = subprocess.CompletedProcess([], code, stdout=output)
+        found = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.9", 0))]
+        with mock.patch.object(sys, "platform", platform), \
+                mock.patch("socket.getaddrinfo", return_value=found), \
+                mock.patch("subprocess.run", return_value=result, side_effect=error) as run:
+            device = {"name": "Phone", "group": None, "host": "phone.test", "port": None}
+            return app.check_device(device, timeout=1), run
+
+    def test_windows_replies_in_many_languages(self):
+        replies = [
+            ("cp437", "Reply from 192.168.1.9: bytes=32 time=3ms TTL=64", 3),
+            ("cp437", "Reply from 192.168.1.9: bytes=32 time<1ms TTL=128", 1),
+            ("cp737", "Απάντηση από: 192.168.1.9: bytes=32 χρόνος=3ms TTL=64", 3),
+            ("cp850", "Antwort von 192.168.1.9: Bytes=32 Zeit=12ms TTL=64", 12),
+            ("cp850", "Réponse de 192.168.1.9 : octets=32 temps<1 ms TTL=64", 1),
+            ("cp866", "Ответ от 192.168.1.9: число байт=32 время=3мс TTL=64", 3),
+            ("cp932", "192.168.1.9 からの応答: バイト数 =32 時間 =3ms TTL=64", 3),
+        ]
+        for encoding, line, expected in replies:
+            with self.subTest(line=line):
+                result, _ = self.ping("win32", f"\r\n{line}\r\n".encode(encoding))
+                self.assertEqual(result["status"], "online")
+                self.assertEqual(result["response_ms"], expected)
+
+    def test_windows_unreachable_is_offline_despite_success_code(self):
+        replies = [
+            ("cp437", "Reply from 192.168.1.5: Destination host unreachable.\r\n"
+                      "    Packets: Sent = 1, Received = 1, Lost = 0 (0% loss),"),
+            ("cp850", "Antwort von 192.168.1.5: Zielhost nicht erreichbar.\r\n"
+                      "    Pakete: Gesendet = 1, Empfangen = 1, Verloren = 0"),
+            ("cp437", "Reply from 192.168.1.1: TTL expired in transit."),
+        ]
+        for encoding, output in replies:
+            with self.subTest(output=output):
+                result, _ = self.ping("win32", output.encode(encoding), code=0)
+                self.assertEqual(result["status"], "offline")
+                self.assertEqual(result["error"], "No reply to ping")
+
+    def test_linux_replies(self):
+        for line, expected in (
+            (b"64 bytes from 192.168.1.9: icmp_seq=1 ttl=64 time=0.345 ms\n", 0.3),
+            (b"64 bytes from 192.168.1.9: seq=0 ttl=64 time=12 ms\n", 12),
+        ):
+            with self.subTest(line=line):
+                result, _ = self.ping("linux", line)
+                self.assertEqual(result["status"], "online")
+                self.assertEqual(result["response_ms"], expected)
+        unreachable = b"From 192.168.1.5 icmp_seq=1 Destination Host Unreachable\n"
+        result, _ = self.ping("linux", unreachable, code=1)
+        self.assertEqual(result["error"], "No reply to ping")
+
+    def test_damaged_output_is_offline(self):
+        for platform in ("win32", "linux"):
+            for output in (b"", b"\xff\x00\xfe", b"bytes=32 time=ms TTL=64", b"ttl=64 time= ms"):
+                with self.subTest(platform=platform, output=output):
+                    result, _ = self.ping(platform, output)
+                    self.assertEqual(result["status"], "offline")
+
+    def test_ping_problems_are_explained(self):
+        for platform in ("win32", "linux"):
+            with self.subTest(platform=platform):
+                result, _ = self.ping(platform, error=FileNotFoundError())
+                self.assertEqual(result["error"], "Ping is not installed")
+                result, _ = self.ping(platform, error=subprocess.TimeoutExpired("ping", 1))
+                self.assertEqual(result["error"], "No reply to ping")
+                result, _ = self.ping(platform, code=2)
+                self.assertEqual(result["error"], "Ping failed")
+
+    def test_command_gets_a_plain_address_and_no_shell(self):
+        for platform in ("win32", "linux"):
+            with self.subTest(platform=platform):
+                _, run = self.ping(platform)
+                [command] = run.call_args.args
+                self.assertIsInstance(command, list)
+                self.assertEqual(command[-1], "192.168.1.9")
+                self.assertFalse(run.call_args.kwargs.get("shell"))
+
+    def test_real_ping_of_this_computer(self):
+        device = {"name": "Me", "group": None, "host": "127.0.0.1", "port": None}
+        result = app.check_device(device, timeout=5)
+        if result["error"] in ("Ping is not installed", "Ping failed"):
+            self.skipTest(result["error"])
+        self.assertEqual(result["status"], "online", result["error"])
 
 
 class ServerTests(unittest.TestCase):

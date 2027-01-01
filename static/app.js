@@ -67,7 +67,8 @@ function buildGroups(devices) {
       const device = devices[index];
       const item = deviceTemplate.content.firstElementChild.cloneNode(true);
       item.querySelector("h3").textContent = device.name;
-      item.querySelector(".address").textContent = `${device.host}:${device.port}`;
+      item.querySelector(".address").textContent =
+        device.port === null ? device.host : `${device.host}:${device.port}`;
       item.style.setProperty("--order", order++);
       items[index] = item;
       list.append(item);

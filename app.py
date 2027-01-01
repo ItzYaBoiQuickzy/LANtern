@@ -4,9 +4,13 @@ import argparse
 import difflib
 import errno
 import json
+import math
+import os
 import queue
 import random
+import re
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -132,11 +136,14 @@ def _read_device(device, number):
     group = None
     if "group" in device:
         group = _read_text(device, "group", label)
+    host = _read_text(device, "host", label)
+    if host.startswith("-"):  # Commands such as ping would take it for an option.
+        raise ConfigError(f'{label} has a "host" that starts with "-".')
     return {
         "name": name,
         "group": group,
-        "host": _read_text(device, "host", label),
-        "port": _read_port(device, label),
+        "host": host,
+        "port": _read_port(device, label) if "port" in device else None,
     }
 
 
@@ -176,6 +183,47 @@ def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+class PingError(OSError):
+    """A failed ping, described in words for the dashboard."""
+
+
+def ping(address, timeout):
+    """Ping an IPv4 address once and return the response time in ms.
+
+    This runs the system's ping command, because sending pings directly usually
+    needs admin rights.
+    """
+    if sys.platform == "win32":
+        # The full path stops Windows from picking a ping.exe in the current folder.
+        windows = os.environ.get("SystemRoot", r"C:\Windows")
+        program = os.path.join(windows, "System32", "ping.exe")
+        command = [program, "-n", "1", "-w", str(math.ceil(timeout * 1000)), address]
+        # The words are translated, but "=3ms TTL=64" looks alike in every language.
+        reply = r"[=<]\s*(\d+)[^=<\d]*TTL="
+    else:
+        command = ["ping", "-c", "1", address]
+        reply = r"ttl=\d+ time[=<](\d+(?:\.\d+)?)"
+    try:
+        result = subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            env={**os.environ, "LC_ALL": "C"},  # Keeps Linux output in English.
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except FileNotFoundError:
+        raise PingError("Ping is not installed") from None
+    except subprocess.TimeoutExpired:
+        raise PingError("No reply to ping") from None
+    # Windows can report success for "host unreachable", so look for a real reply.
+    match = re.search(reply, result.stdout.decode("ascii", "replace"))
+    if match:
+        return float(match[1])
+    raise PingError("No reply to ping" if result.returncode in (0, 1) else "Ping failed")
+
+
 def find_addresses(host, port, timeout):
     """Look up a hostname, giving up after `timeout` seconds.
 
@@ -183,10 +231,12 @@ def find_addresses(host, port, timeout):
     it is too slow, that thread is left to finish by itself.
     """
     answer = queue.SimpleQueue()
+    # shortcut: pings use IPv4 only, add IPv6 when a device has no IPv4 address.
+    family = socket.AF_INET if port is None else socket.AF_UNSPEC
 
     def look_up():
         try:
-            answer.put(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+            answer.put(socket.getaddrinfo(host, port, family, socket.SOCK_STREAM))
         except Exception as error:  # Raised again below, where it can be handled.
             answer.put(error)
 
@@ -200,34 +250,39 @@ def find_addresses(host, port, timeout):
     return found
 
 
-def try_connect(host, port, timeout):
-    """Open and close a TCP connection, taking `timeout` seconds at most."""
+def reach(host, port, timeout):
+    """Return how many ms a device took to answer, within `timeout` seconds.
+
+    With a port, this opens and closes a TCP connection. Without one, it pings.
+    """
+    start = time.perf_counter()
     deadline = time.monotonic() + timeout
     addresses = find_addresses(host, port, timeout)
     last_error = OSError("No addresses found")
     for tried, (family, kind, protocol, _, address) in enumerate(addresses):
         # Share out the time left, so one dead address cannot use it all.
         share = (deadline - time.monotonic()) / (len(addresses) - tried)
+        share = max(share, 0.01)  # 0 would mean "don't wait".
         try:
+            if port is None:
+                return ping(address[0], share)
             with socket.socket(family, kind, protocol) as connection:
-                connection.settimeout(max(share, 0.01))  # 0 would mean "don't wait".
+                connection.settimeout(share)
                 connection.connect(address)
-                return
+                return (time.perf_counter() - start) * 1000
         except OSError as error:
             last_error = error
     raise last_error
 
 
 def check_device(device, timeout):
-    """Try to open a TCP connection to one device and time it.
+    """Try to reach one device and time it.
 
-    "offline" means this port could not be reached. The device itself may
-    still be on.
+    "offline" means its port, or the device if it has no port, did not answer.
+    The device itself may still be on.
     """
-    start = time.perf_counter()
     try:
-        try_connect(device["host"], device["port"], timeout)
-        elapsed = time.perf_counter() - start
+        response_ms = reach(device["host"], device["port"], timeout)
     except (OSError, UnicodeError) as error:
         return {
             **device,
@@ -238,13 +293,15 @@ def check_device(device, timeout):
     return {
         **device,
         "status": "online",
-        "response_ms": round(elapsed * 1000, 1),
+        "response_ms": round(response_ms, 1),
         "error": None,
     }
 
 
 def describe_error(error):
-    """Say in a few words why a connection failed."""
+    """Say in a few words why a device could not be reached."""
+    if isinstance(error, PingError):
+        return str(error)
     if isinstance(error, UnicodeError):
         return "Invalid hostname"
     if isinstance(error, socket.gaierror):
