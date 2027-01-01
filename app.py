@@ -276,6 +276,11 @@ class LanternServer(ThreadingHTTPServer):
         server = config["server"]
         super().__init__((server["host"], server["port"]), RequestHandler)
 
+    def handle_error(self, request, client_address):
+        # A browser that leaves before its answer is ready is not a problem.
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
 
 class RequestHandler(BaseHTTPRequestHandler):
     timeout = 30  # Drop connections that never finish their request.
