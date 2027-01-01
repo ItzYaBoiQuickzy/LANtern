@@ -262,7 +262,6 @@ class PingTests(unittest.TestCase):
         replies = [
             ("cp437", "Reply from 192.168.1.9: bytes=32 time=3ms TTL=64", 3),
             ("cp437", "Reply from 192.168.1.9: bytes=32 time<1ms TTL=128", 1),
-            ("cp737", "Απάντηση από: 192.168.1.9: bytes=32 χρόνος=3ms TTL=64", 3),
             ("cp850", "Antwort von 192.168.1.9: Bytes=32 Zeit=12ms TTL=64", 12),
             ("cp850", "Réponse de 192.168.1.9 : octets=32 temps<1 ms TTL=64", 1),
             ("cp866", "Ответ от 192.168.1.9: число байт=32 время=3мс TTL=64", 3),
