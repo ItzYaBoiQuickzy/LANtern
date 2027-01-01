@@ -170,10 +170,50 @@ class CheckTests(unittest.TestCase):
         ]
         for error, expected in cases:
             with self.subTest(expected=expected):
-                with mock.patch("socket.create_connection", side_effect=error):
+                with mock.patch.object(app, "try_connect", side_effect=error):
                     result = app.check_device(DEVICE, timeout=1)
                 self.assertEqual(result["status"], "offline")
                 self.assertEqual(result["error"], expected)
+
+    def check_with_dead_addresses(self, dead, live=()):
+        """Check a hostname whose `dead` addresses never answer, and time it."""
+        real_connect = socket.socket.connect
+
+        def connect(sock, address):
+            if address in live:
+                return real_connect(sock, address)
+            time.sleep(sock.gettimeout())
+            raise TimeoutError
+
+        found = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", address)
+                 for address in (*dead, *live)]
+        with mock.patch("socket.getaddrinfo", return_value=found), \
+                mock.patch.object(socket.socket, "connect", connect):
+            start = time.perf_counter()
+            result = app.check_device({**DEVICE, "host": "nas.test"}, timeout=0.5)
+            return result, time.perf_counter() - start
+
+    def test_timeout_covers_all_addresses_together(self):
+        dead = [("192.0.2.1", 80), ("192.0.2.2", 80), ("192.0.2.3", 80)]
+        result, elapsed = self.check_with_dead_addresses(dead)
+        self.assertEqual(result["error"], "Timed out")
+        self.assertLess(elapsed, 1)
+
+    def test_dead_address_leaves_time_for_a_working_one(self):
+        device = self.open_socket(listen=True)
+        live = [(device["host"], device["port"])]
+        result, _ = self.check_with_dead_addresses([("192.0.2.1", 80)], live)
+        self.assertEqual(result["status"], "online")
+
+    def test_timeout_covers_a_slow_name_lookup(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        with mock.patch("socket.getaddrinfo", lambda *args, **kwargs: release.wait(3)):
+            start = time.perf_counter()
+            result = app.check_device({**DEVICE, "host": "nas.test"}, timeout=0.5)
+            elapsed = time.perf_counter() - start
+        self.assertEqual(result["error"], "Timed out")
+        self.assertLess(elapsed, 1)
 
     def test_check_all_with_no_devices(self):
         self.assertEqual(app.check_all([], timeout=1), [])

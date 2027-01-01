@@ -73,7 +73,7 @@ Press Ctrl+C in the terminal to stop it. Restart it after changing the config.
 |---|---|---|
 | `server.host` | Address LANtern listens on | `127.0.0.1` (this computer only) |
 | `server.port` | Port for the dashboard | `8080` |
-| `timeout_seconds` | How long to wait for each connection, up to 30 | `2` |
+| `timeout_seconds` | The longest a check of one device can take, up to 30 | `2` |
 | `refresh_seconds` | Time between automatic checks, from 5 to 3600. `0` turns them off | `30` |
 | `devices` | List of devices, each with a `name`, `host`, `port` and optional `group` | Required |
 
