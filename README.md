@@ -157,8 +157,9 @@ When a device is offline, `response_ms` is `null` and `error` holds the reason.
 
 ## Roadmap
 
-- **v0.3.0:** uptime history, graphs, persistence
-- **v0.4.0:** authentication, Docker, deployment docs
+- **v0.3.0:** finds the devices on your network by itself
+- **v0.4.0:** device types, alerts for unknown devices, uptime history and graphs
+- **v0.5.0:** live network map, login, Docker
 
 ## Contributing
 
