@@ -74,6 +74,17 @@ button {
   cursor: pointer;
 }
 
+/* For actions that should not compete with the lanterns. */
+button.quiet {
+  min-width: 0;
+  padding: 0 12px;
+  border-color: transparent;
+  color: var(--muted);
+  font-size: 0.9rem;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 button:hover { background: var(--brass); color: var(--night); }
 button:focus-visible { outline: 2px solid var(--flame); outline-offset: 3px; }
 button[aria-disabled="true"] { border-color: var(--muted); background: none; color: var(--muted); cursor: wait; }
@@ -89,9 +100,9 @@ h1 {
 
 #summary { margin-top: 16px; max-width: 60ch; font-size: 1.1rem; }
 
-#checked { margin-top: 4px; }
+#checked, #scan-status { margin-top: 4px; }
 
-#checked, #legend, .address { color: var(--muted); font-size: 0.9rem; }
+#checked, #scan-status, #legend, .address { color: var(--muted); font-size: 0.9rem; }
 
 .note {
   max-width: 62ch;
@@ -206,7 +217,60 @@ h1 {
 
 .address { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--flame);
+  color: var(--night);
+  font: 600 0.78rem/1.3 var(--sans);
+  vertical-align: middle;
+}
+
+.edit { position: relative; z-index: 1; }
+
 #legend { margin-top: 48px; }
+
+/* Hidden devices */
+
+#hidden-devices { margin-top: 32px; }
+#hidden-devices summary { width: fit-content; padding: 10px 0; color: var(--muted); cursor: pointer; }
+#hidden-devices summary:focus-visible { outline: 2px solid var(--flame); outline-offset: 3px; }
+#hidden-devices ul { padding: 0; list-style: none; }
+#hidden-devices li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+#hidden-devices li span { overflow-wrap: anywhere; }
+
+/* Editor */
+
+dialog {
+  width: min(440px, 100vw - 32px);
+  padding: 28px;
+  border: 1px solid var(--brass);
+  border-radius: 10px;
+  background: var(--night);
+  color: var(--text);
+}
+
+dialog::backdrop { background: rgb(8 12 24 / 0.7); }
+dialog h2 { font: 1.6rem/1.2 var(--serif); overflow-wrap: anywhere; }
+dialog label { display: block; margin: 18px 0 6px; }
+
+dialog input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--muted);
+  border-radius: 6px;
+  background: var(--dusk);
+  color: var(--text);
+  font: inherit;
+}
+
+dialog input::placeholder { color: var(--muted); opacity: 1; }
+dialog input:focus-visible { outline: 2px solid var(--flame); outline-offset: 2px; }
+#editor-address { color: var(--muted); }
+#editor-error { margin-top: 14px; color: var(--offline); }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 
 @media (max-width: 600px) {
   body { padding: 20px 20px 40px; }

@@ -6,20 +6,23 @@ import errno
 import json
 import math
 import os
-import queue
 import random
 import re
 import socket
 import subprocess
 import sys
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from scanner import ScanError, Scanner, call_with_timeout, read_network
+from store import THIS_PC, DeviceStore, StoreError
 
 CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
+DATABASE_PATH = Path(__file__).resolve().parent / "lantern.db"
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 # Only these files are ever served, so config.json can never leak.
@@ -36,7 +39,12 @@ MAX_TIMEOUT = 30
 DEFAULT_REFRESH = 30
 MIN_REFRESH = 5
 MAX_REFRESH = 3600
-MAX_PARALLEL_CHECKS = 32
+MAX_PARALLEL_CHECKS = 64
+DEFAULT_SCAN_MINUTES = 10
+MAX_SCAN_MINUTES = 1440
+NEW_SECONDS = 24 * 60 * 60  # How long a found device keeps its "New" badge.
+MAX_NAME_LENGTH = 100
+MAX_REQUEST_BYTES = 10_000
 
 # Made-up devices for --demo: name, group, host, port, then either the usual
 # response time in ms or the reason it is offline.
@@ -48,7 +56,14 @@ DEMO_DEVICES = [
     ("Backup Pi", "Servers", "192.168.1.50", 22, "Timed out"),
     ("Home Assistant", "Smart home", "192.168.1.40", 8123, 4.7),
 ]
+# Made-up discoveries for --demo: address, MAC address, hostname, response time.
+DEMO_FOUND = [
+    ("192.168.1.23", "02:00:00:00:00:23", "living-room-tv", 5.2),
+    ("192.168.1.31", "02:00:00:00:00:31", "tablet", 18),
+    ("192.168.1.77", "02:00:00:00:00:77", None, 9.5),
+]
 DEMO_REFRESH = 5
+DEMO_SCAN_SECONDS = 3
 
 
 class ConfigError(Exception):
@@ -67,13 +82,7 @@ def load_config(path=CONFIG_PATH):
                 f"Found {path.name}.txt. Rename it to {path.name}. "
                 "(Windows may be hiding the .txt ending.)"
             ) from None
-        windows = sys.platform == "win32"
-        copy, python = ("copy", "py") if windows else ("cp", "python3")
-        raise ConfigError(
-            f"{path.name} was not found. Create it from the example, then add "
-            f"your devices:\n  {copy} config.example.json {path.name}\n"
-            f"Just want a look first? Try the demo:\n  {python} app.py --demo"
-        ) from None
+        raw = {}  # Everything has a default, and scanning finds the devices.
     except json.JSONDecodeError as error:
         raise ConfigError(
             f"{path.name} is not valid JSON. Look near line {error.lineno}, "
@@ -88,7 +97,9 @@ def load_config(path=CONFIG_PATH):
 
     _require_object(raw, path.name)
     _reject_misspellings(
-        raw, path.name, ("server", "timeout_seconds", "refresh_seconds", "devices")
+        raw,
+        path.name,
+        ("server", "timeout_seconds", "refresh_seconds", "scan", "devices"),
     )
     server = raw.get("server", {})
     _require_object(server, '"server"')
@@ -109,7 +120,7 @@ def load_config(path=CONFIG_PATH):
             f"{MAX_REFRESH}, or 0 to turn auto refresh off."
         )
 
-    devices = raw.get("devices")
+    devices = raw.get("devices", [])
     if not isinstance(devices, list):
         raise ConfigError('"devices" must be a list, like "devices": [ ... ].')
 
@@ -120,11 +131,32 @@ def load_config(path=CONFIG_PATH):
         },
         "timeout_seconds": timeout,
         "refresh_seconds": refresh,
+        "scan": _read_scan(raw.get("scan", {})),
         "devices": [
             _read_device(device, number)
             for number, device in enumerate(devices, start=1)
         ],
     }
+
+
+def _read_scan(scan):
+    _require_object(scan, '"scan"')
+    _reject_misspellings(scan, '"scan"', ("enabled", "network", "minutes"))
+    enabled = scan.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError('"scan" needs "enabled" to be true or false, without quotes.')
+    minutes = scan.get("minutes", DEFAULT_SCAN_MINUTES)
+    if not _is_number(minutes) or not 1 <= minutes <= MAX_SCAN_MINUTES:
+        raise ConfigError(
+            f'"scan" needs "minutes" to be a number from 1 to {MAX_SCAN_MINUTES}.'
+        )
+    network = None
+    if "network" in scan:
+        try:
+            network = str(read_network(_read_text(scan, "network", '"scan"')))
+        except ScanError as error:
+            raise ConfigError(f'"scan" has a problem with "network": {error}.') from None
+    return {"enabled": enabled, "network": network, "minutes": minutes}
 
 
 def _read_device(device, number):
@@ -225,29 +257,12 @@ def ping(address, timeout):
 
 
 def find_addresses(host, port, timeout):
-    """Look up a hostname, giving up after `timeout` seconds.
-
-    The system's lookup cannot be interrupted, so it runs in its own thread. If
-    it is too slow, that thread is left to finish by itself.
-    """
-    answer = queue.SimpleQueue()
+    """Look up a hostname, giving up after `timeout` seconds."""
     # shortcut: pings use IPv4 only, add IPv6 when a device has no IPv4 address.
     family = socket.AF_INET if port is None else socket.AF_UNSPEC
-
-    def look_up():
-        try:
-            answer.put(socket.getaddrinfo(host, port, family, socket.SOCK_STREAM))
-        except Exception as error:  # Raised again below, where it can be handled.
-            answer.put(error)
-
-    threading.Thread(target=look_up, daemon=True).start()
-    try:
-        found = answer.get(timeout=timeout)
-    except queue.Empty:
-        raise TimeoutError from None
-    if isinstance(found, Exception):
-        raise found
-    return found
+    return call_with_timeout(
+        timeout, socket.getaddrinfo, host, port, family, socket.SOCK_STREAM
+    )
 
 
 def reach(host, port, timeout):
@@ -255,6 +270,8 @@ def reach(host, port, timeout):
 
     With a port, this opens and closes a TCP connection. Without one, it pings.
     """
+    if host is None:  # Its last address now belongs to another device.
+        raise PingError("Not found on the network")
     start = time.perf_counter()
     deadline = time.monotonic() + timeout
     addresses = find_addresses(host, port, timeout)
@@ -329,20 +346,37 @@ def demo_config():
         "server": {"host": DEFAULT_HOST, "port": DEFAULT_PORT},
         "timeout_seconds": DEFAULT_TIMEOUT,
         "refresh_seconds": DEMO_REFRESH,
-        "devices": [],
+        "scan": {
+            "enabled": True,
+            "network": "192.168.1.0/24",
+            "minutes": DEFAULT_SCAN_MINUTES,
+        },
+        "devices": [
+            {"name": name, "group": group, "host": host, "port": port}
+            for name, group, host, port, _ in DEMO_DEVICES
+        ],
     }
 
 
-def demo_results():
+def demo_scan(network, ping):
+    """Pretend to find devices, without touching the network."""
+    time.sleep(DEMO_SCAN_SECONDS)
+    return [
+        {"ip": ip, "mac": mac, "hostname": hostname, "online": True}
+        for ip, mac, hostname, _ in DEMO_FOUND
+    ]
+
+
+def demo_results(devices):
     """Invent results for the demo devices without touching the network."""
+    outcomes = {host: outcome for _, _, host, _, outcome in DEMO_DEVICES}
+    outcomes.update({ip: outcome for ip, _, _, outcome in DEMO_FOUND})
     results = []
-    for name, group, host, port, outcome in DEMO_DEVICES:
+    for device in devices:
+        outcome = outcomes[device["host"]]
         online = not isinstance(outcome, str)
         results.append({
-            "name": name,
-            "group": group,
-            "host": host,
-            "port": port,
+            **device,
             "status": "online" if online else "offline",
             # Vary the times a little, as a real network would.
             "response_ms": round(outcome * random.uniform(0.7, 1.4), 1) if online else None,
@@ -351,19 +385,92 @@ def demo_results():
     return results
 
 
-def build_status(config, demo=False):
+def found_devices(config, store, now):
+    """Return the visible and the hidden devices that scans have found.
+
+    Devices that are also in config.json are left out, so its settings win.
+    """
+    hosts = [device["host"].lower() for device in config["devices"]]
+    # "printer.local" in the config and a device called "printer" are the same.
+    names = {host.split(".")[0] for host in hosts if not re.fullmatch(r"[\d.]+", host)}
+    this_pc = any(is_local_only(host) for host in hosts)
+    visible, hidden = [], []
+    for row in store.devices():
+        short_name = (row["hostname"] or "").split(".")[0]
+        if (
+            row["ip"] in hosts
+            or short_name.lower() in names
+            or (this_pc and row["mac"] == THIS_PC)
+        ):
+            continue
+        device = {
+            "id": row["id"],
+            "name": row["name"] or short_name or row["ip"] or "Unknown device",
+            "custom_name": row["name"],
+            "group": row["group"],
+            "host": row["ip"],
+            "port": None,
+            "new": now - row["first_seen"] < NEW_SECONDS,
+        }
+        (hidden if row["hidden"] else visible).append(device)
+    return visible, hidden
+
+
+def as_text(moment):
+    """Write a time in seconds the way the API shows it."""
+    text = datetime.fromtimestamp(moment, timezone.utc).isoformat(timespec="seconds")
+    return text.replace("+00:00", "Z")
+
+
+def build_status(config, demo=False, store=None, scanner=None, can_edit=False):
     """Check all devices and describe the result for /api/status."""
-    checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    now = int(time.time())
+    scan = None
+    if scanner is not None and scanner.enabled:
+        scan = {
+            "scanning": scanner.scanning,
+            "network": scanner.network,
+            "last_scan": as_text(scanner.last_scan) if scanner.last_scan else None,
+            "error": scanner.error,
+        }
+    visible, hidden = found_devices(config, store, now) if store else ([], [])
+    devices = [{"id": None, "new": False, **device} for device in config["devices"]]
+    devices += visible
     return {
-        "checked_at": checked_at.replace("+00:00", "Z"),
+        "checked_at": as_text(now),
         "refresh_seconds": config["refresh_seconds"],
         "demo": demo,
+        "can_edit": can_edit,
+        "scan": scan,
         "devices": (
-            demo_results()
-            if demo
-            else check_all(config["devices"], config["timeout_seconds"])
+            demo_results(devices) if demo else check_all(devices, config["timeout_seconds"])
         ),
+        "hidden": hidden,
     }
+
+
+class RequestError(Exception):
+    """A refused request: the HTTP status code and the reason."""
+
+
+def read_changes(data):
+    """Check a request to edit a device and return (id, name, group, hidden)."""
+    if not isinstance(data, dict) or set(data) != {"id", "name", "group", "hidden"}:
+        raise RequestError(400, "Send id, name, group and hidden")
+    if not isinstance(data["id"], int) or isinstance(data["id"], bool):
+        raise RequestError(400, "id must be a whole number")
+    if not isinstance(data["hidden"], bool):
+        raise RequestError(400, "hidden must be true or false")
+    texts = []
+    for key in ("name", "group"):
+        value = data[key]
+        if value is not None and not isinstance(value, str):
+            raise RequestError(400, f"{key} must be text or null")
+        value = (value or "").strip()
+        if len(value) > MAX_NAME_LENGTH:
+            raise RequestError(400, f"The {key} can have {MAX_NAME_LENGTH} characters at most")
+        texts.append(value or None)
+    return data["id"], *texts, data["hidden"]
 
 
 class LanternServer(ThreadingHTTPServer):
@@ -371,11 +478,17 @@ class LanternServer(ThreadingHTTPServer):
     # On Windows, address reuse would let two copies share one port silently.
     allow_reuse_address = sys.platform != "win32"
 
-    def __init__(self, config, demo=False):
+    def __init__(self, config, demo=False, store=None):
         self.config = config
         self.demo = demo
         server = config["server"]
         super().__init__((server["host"], server["port"]), RequestHandler)
+        self.store = store or DeviceStore()
+        settings = config.get("scan", {"enabled": False})
+        if demo:
+            self.scanner = Scanner(self.store, settings, ping, demo_scan, quiet=True)
+        else:
+            self.scanner = Scanner(self.store, settings, ping)
 
     def handle_error(self, request, client_address):
         # A browser that leaves before its answer is ready is not a problem.
@@ -392,12 +505,86 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
         path = self.path.split("?", 1)[0]
         if path == "/api/status":
-            self._send_json(200, build_status(self.server.config, self.server.demo))
+            server = self.server
+            can_edit = self._is_this_pc() and self._is_local_name(
+                f"//{self.headers.get('Host', '')}"
+            )
+            self._send_json(
+                200,
+                build_status(
+                    server.config, server.demo, server.store, server.scanner, can_edit
+                ),
+            )
         elif path in STATIC_FILES:
             name, content_type = STATIC_FILES[path]
             self._send(200, content_type, (STATIC_DIR / name).read_bytes())
         else:
             self._send_json(404, {"error": "Not found"})
+
+    def do_POST(self):
+        try:
+            data = self._read_change_request()
+            if self.path == "/api/scan":
+                if not self.server.scanner.enabled:
+                    raise RequestError(409, "Scanning is turned off in config.json")
+                self.server.scanner.request()
+            elif self.path == "/api/device":
+                if not self.server.store.update(*read_changes(data)):
+                    raise RequestError(404, "That device no longer exists")
+            else:
+                raise RequestError(404, "Not found")
+        except RequestError as error:
+            code, reason = error.args
+            self._send_json(code, {"error": reason})
+        else:
+            self._send_json(200, {"ok": True})
+
+    def _read_change_request(self):
+        """Return the JSON of a request that may change something.
+
+        There is no login, so this only trusts LANtern's own page, opened on the
+        computer that runs it. Browsers always say which page sent a request in
+        the Origin header, and other websites cannot fake it.
+        """
+        length = self.headers.get("Content-Length", "")
+        if not re.fullmatch(r"[0-9]{1,9}", length):
+            raise RequestError(411, "Content-Length is missing")
+        if int(length) > MAX_REQUEST_BYTES:
+            raise RequestError(413, "The request is too large")
+        body = self.rfile.read(int(length))
+        if not self._is_expected_host() or not self._is_this_pc():
+            raise RequestError(403, "Changes are only allowed on the computer running LANtern")
+        if not self._is_local_name(self.headers.get("Origin", "")):
+            raise RequestError(403, "Open LANtern at 127.0.0.1 to make changes")
+        if self.headers.get_content_type() != "application/json":
+            raise RequestError(415, "Send JSON")
+        try:
+            return json.loads(body)
+        except (ValueError, RecursionError):
+            raise RequestError(400, "That is not valid JSON") from None
+
+    def _is_this_pc(self):
+        """Tell whether the browser runs on the same computer as LANtern."""
+        client = self.client_address[0]
+        return client.startswith("127.") or client == self.connection.getsockname()[0]
+
+    def _is_local_name(self, url):
+        """Tell whether a URL names this server directly, by address or localhost.
+
+        Checking the Host header is not enough: with LAN access on, any name is
+        allowed there, including a hostile website pointed at this computer.
+        """
+        try:
+            parts = urlsplit(url)
+            port = parts.port or 80
+        except ValueError:
+            return False
+        names = ("127.0.0.1", "localhost", self.connection.getsockname()[0])
+        return (
+            parts.scheme in ("", "http")
+            and parts.hostname in names
+            and port == self.server.server_port
+        )
 
     def _is_expected_host(self):
         """Stop other websites from reading a local-only dashboard.
@@ -462,7 +649,13 @@ def main(argv=None):
 
     host, port = config["server"]["host"], config["server"]["port"]
     try:
-        server = LanternServer(config, demo=args.demo)
+        if args.demo:
+            server = LanternServer(config, demo=True)
+        else:
+            server = LanternServer(config, store=DeviceStore(DATABASE_PATH))
+    except StoreError as error:
+        print(f"Device storage problem: {error}", file=sys.stderr)
+        return 1
     except OSError as error:
         advice = "Another program may be using that port. Try adding --port 8081"
         advice += "." if args.demo else ", or check the server settings in config.json."
@@ -474,15 +667,22 @@ def main(argv=None):
     if args.demo:
         print("Demo mode: these devices are made up, and nothing on your network "
               "is checked.")
+    elif config["scan"]["enabled"]:
+        print(f"Scanning is on: LANtern pings every address on your network now and "
+              f"every {config['scan']['minutes']:g} minutes.\nOnly use it on networks "
+              "you own or may scan. docs/GUIDE.md explains how to turn it off.")
     if not is_local_only(host):
         print("Warning: LAN access is on. There is no login, so anyone on your "
               "network can view this dashboard.")
     print("Press Ctrl+C to stop.", flush=True)
+    server.scanner.start()
     with server:
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             print("Stopped.")
+        finally:
+            server.scanner.stop()
     return 0
 
 
