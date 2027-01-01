@@ -277,6 +277,18 @@ class ServerTests(unittest.TestCase):
         self.config["server"]["host"] = "0.0.0.0"
         self.assertEqual(status_for("mypc.lan:8080"), 200)
 
+    def test_disconnects_are_quiet_but_real_errors_are_shown(self):
+        errors = {ConnectionResetError: False, ConnectionAbortedError: False,
+                  BrokenPipeError: False, ValueError: True}
+        for error, shown in errors.items():
+            with self.subTest(error=error.__name__), \
+                    mock.patch.object(app, "build_status", side_effect=error), \
+                    contextlib.redirect_stderr(io.StringIO()) as output:
+                # The server reports an error before it closes the connection.
+                with self.assertRaises(ConnectionError):
+                    self.get("/api/status")
+                self.assertEqual("Traceback" in output.getvalue(), shown)
+
     def test_port_in_use_is_an_error(self):
         self.config["server"]["port"] = self.server.server_port
         with self.assertRaises(OSError):
